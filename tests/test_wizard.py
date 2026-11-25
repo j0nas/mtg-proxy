@@ -185,6 +185,14 @@ def test_a_deck_path_is_expanded_and_a_url_kept(monkeypatch, built, printed):
     assert built[0].deck.endswith("/decks/x.txt") and not built[0].deck.startswith("~")
 
 
+def test_the_fill_box_asks_for_the_filler_deck(monkeypatch, built, printed):
+    script(
+        monkeypatch, "make", ["fill"], "decks/x.txt", "https://moxfield.com/decks/abc", False, False, "quit"
+    )
+    start()
+    assert (built[0].deck, built[0].fill) == ("decks/x.txt", "https://moxfield.com/decks/abc")
+
+
 def test_the_test_sheet_asks_for_no_deck_and_prints_on_plain(monkeypatch, built, printed, cuts):
     asked = script(monkeypatch, "make", ["test"], True, True, False, "quit")
     start()

@@ -218,6 +218,18 @@ def make(
             help="leave each sheet's partial last page out of the PDF and queue those cards in BACKLOG.txt",
         ),
     ] = False,
+    fill: Annotated[
+        str | None,
+        typer.Option(
+            "--fill",
+            metavar="DECK",
+            help=(
+                "fill the empty slots of each PDF's last page with cards from this deck (URL or decklist): "
+                "single-sided cards on the main PDF, double-faced ones on the duplex PDF, "
+                "leaving out cards the deck already prints"
+            ),
+        ),
+    ] = None,
     trims: Annotated[
         list[str] | None,
         typer.Option(
@@ -268,6 +280,7 @@ def make(
         defer_partial=defer_partial,
         images=images.resolve() if images else None,  # absolute: run.json keeps it for rebuilds
         foil=foil,
+        fill=fill,
     )
     build_and_report(opts)
 

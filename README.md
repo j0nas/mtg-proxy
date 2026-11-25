@@ -36,7 +36,7 @@ they use instead. `--run` takes a run's folder name: `mtg-proxy cut --run mydeck
 
 ```
 src/mtgproxy/          engine.py (in-process engine), build.py (pipeline), decks.py (Moxfield/Archidekt),
-                       local.py (--images),
+                       local.py (--images), fill.py (--fill),
                        layout.py (the sheet layout, cut SVG), cutting.py (mtg-proxy cut), cameo/ (the Cameo driver)
 data/cut_offset.json   the machine's cut offset in mm, applied to every cut
 data/offset_data.json  printer duplex offset, applied to the duplex PDF
@@ -110,6 +110,7 @@ mtg-proxy make decks/mydeck.txt --dry-run
 mtg-proxy make decks/mydeck.txt -- --prefer_set sld   # extra fetch.py args after --
 mtg-proxy make decks/mydeck.txt --alt-names        # also rank printings with another name on the card
 mtg-proxy make decks/mydeck.txt --trim "Temple Garden" --trim "Battle Angels of Tyr:0.5"
+mtg-proxy make <deck-url> --fill <deck-url or decklist>   # no empty slots on the last sheets
 ```
 
 Moxfield and Archidekt URLs are read from the sites' JSON, saved as `<deck>/<deck>.txt`, and
@@ -119,6 +120,15 @@ Private decks are not reachable.
 
 Double-faced cards go to a separate `<deck>-duplex.pdf` with their real backs. Print it with
 manual duplex and cut it like any other sheet.
+
+`--fill` (the wizard's "fill the last page" box) puts cards of another deck on the empty slots of
+each PDF's last page: its single-sided cards on the main PDF, its double-faced ones on the duplex
+PDF. It goes down the filler deck in order (alphabetical from a URL), skips cards the deck already
+prints, and basics unless `--basics`, and says how many slots stay empty when the filler runs out.
+It adds no page, and the deck's own cards keep the slots they have without it, so a deck whose main
+sheets are printed can be rebuilt with a filler of double-faced cards to fill only its duplex sheet.
+A filler file is read in the run's `-f` format. With `--split-faces` or `--foil` a double-faced
+card takes two slots of the main sheet. Not with `--test` or `--defer-partial`.
 
 Images are cached in `~/.cache/mtg-proxy`, keyed by Scryfall image URL. A 100-card deck builds in
 ~15 s the first time and a couple of seconds after. Lookups always hit Scryfall, so a list without

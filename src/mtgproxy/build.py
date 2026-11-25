@@ -12,14 +12,15 @@ import re
 import shutil
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 
-from . import engine, freshness, layout, local, manifest, notes, printing, printings, trim
+from . import engine, fill, freshness, layout, local, manifest, notes, printing, printings, trim
 from .backlog import Backlog, Entry
 from .cache import ImageCache
-from .decks import FetchedDeck, fetch_deck, is_deck_url
+from .decks import FetchedDeck, are_double_sided, fetch_deck, is_deck_url
 from .paths import DUPLEX_OFFSET_FILE, NOTES_NAME, SCM, cache_dir, out_root
 from .sidecar import RunInfo
 from .testcards import write_test_cards
@@ -60,6 +61,7 @@ class BuildOptions:
     front_only: list[str] = field(default_factory=list)  # DFC names to print as a single-sided front
     images: Path | None = None  # --images: your own card images, printed instead of fetching (local.py)
     foil: bool = False  # --foil: for holographic sticker paper (the holo queue, the foil cut preset)
+    fill: str | None = None  # --fill: deck URL or decklist whose cards fill each PDF's last page (fill.py)
 
     @property
     def paper(self) -> str:
@@ -78,6 +80,7 @@ class BuildOptions:
             "tokens_only": self.tokens_only,
             "fetch_args": list(self.fetch_args),
             "images": str(self.images) if self.images else None,
+            "fill": self.fill,
         }
 
 
@@ -91,6 +94,7 @@ class BuildResult:
     cards: int
     deferred: list[Entry] = field(default_factory=list)
     backlog: Path | None = None
+    filled: int = 0  # cards of another deck on the last pages (--fill)
 
 
 def log(msg: str) -> None:
@@ -185,6 +189,16 @@ def log_split(split: local.Split, fmt: str) -> None:
         warn(note)
 
 
+def hook_engine(opts: BuildOptions, cache: ImageCache | None, rec: manifest.Recorder) -> ModuleType:
+    """The engine's Scryfall module, its image cache, printing choice and recording ours."""
+    scryfall = engine.scryfall_module()
+    if cache is not None:
+        cache.install(scryfall)
+    printings.install(scryfall, alt_names=opts.alt_names, foreign_ok=printings.prefers_lang(opts.fetch_args))
+    rec.install(scryfall)
+    return scryfall
+
+
 def stage_images(opts: BuildOptions, deck: ResolvedDeck, cache: ImageCache | None) -> None:
     if opts.test_mode:
         engine.clean_images()
@@ -197,12 +211,8 @@ def stage_images(opts: BuildOptions, deck: ResolvedDeck, cache: ImageCache | Non
     split = local_split(opts, deck)  # before clearing game/, so a bad --images keeps the last images
     engine.clean_images()
     trim.reset_state()
-    scryfall = engine.scryfall_module()
-    if cache is not None:
-        cache.install(scryfall)
-    printings.install(scryfall, alt_names=opts.alt_names, foreign_ok=printings.prefers_lang(opts.fetch_args))
     rec = manifest.Recorder()
-    rec.install(scryfall)
+    scryfall = hook_engine(opts, cache, rec)
     local.place_indices(scryfall, split.positions if split else [])
     assert deck.path is not None
     if split is None:
@@ -272,6 +282,80 @@ def drop_backs(names: list[str]) -> list[str]:
             f.unlink()
             hit.add(name)
     return [n for n in names if n in hit]
+
+
+def fill_images() -> list[Path]:
+    return [f for f in engine.images_in(engine.FRONT) if fill.is_fill_image(f)]
+
+
+def _unstage(f: Path) -> None:
+    f.unlink()
+    (engine.DOUBLE_SIDED / f.name).unlink(missing_ok=True)
+
+
+def read_fill(opts: BuildOptions) -> fill.FillDeck | None:
+    """--fill's deck (None without it), read before anything is fetched or cleared."""
+    if not opts.fill:
+        return None
+    try:
+        return fill.read_deck(opts.fill, opts.fmt, "main", engine.read_deck_lines)
+    except fill.FillError as e:
+        raise BuildError(str(e)) from e
+
+
+def stage_fill(opts: BuildOptions, deck: fill.FillDeck, cache: ImageCache | None) -> int:
+    """Fetch the cards of ``deck`` that fill the last pages, after the deck's own images are in
+    place; returns how many. Each is numbered from fill.INDEX_BASE, so it lands last on its sheet."""
+    for f in fill_images():  # --skip-fetch after an earlier --fill
+        _unstage(f)
+    rec = manifest.Recorder.load()
+    have = {fill.card_key(rec.lookup(f).name) for f in engine.images_in(engine.FRONT)}
+
+    def counts() -> dict[str, int]:
+        main, duplex = manifest.partition(opts.duplex_dfc)
+        return (
+            {manifest.MAIN: len(main), manifest.DUPLEX: len(duplex)}
+            if opts.duplex_dfc
+            else {manifest.MAIN: len(main)}
+        )
+
+    before = counts()
+    free = fill.free_slots(before, per_page())
+    if not any(free.values()):
+        log("fill: every sheet is full already")
+        return 0
+    picks = fill.pick(
+        deck,
+        free,
+        have,
+        lambda cards: are_double_sided([(c.name, c.set, c.cn) for c in cards]),
+        duplex_dfc=opts.duplex_dfc,
+        basics=opts.include_basics,
+    )
+    for line in fill.report(picks, deck):
+        log(line)
+    if not picks.cards:
+        return 0
+
+    scryfall = hook_engine(opts, cache, rec)
+    local.place_indices(scryfall, [fill.INDEX_BASE + i for i in range(1, len(picks.cards) + 1)])
+    args = fetch_args_for(replace(opts, token_copies=0))  # a filler card brings no tokens
+    with tempfile.TemporaryDirectory() as tmp:
+        lines = Path(tmp) / "fill.txt"
+        lines.write_text("".join(f"{c.line}\n" for c, _ in picks.cards))
+        engine.fetch_cards(lines, "mtga", args)
+    rec.save()
+
+    # A card Scryfall's lookup and the engine disagree on must not start a page of its own.
+    for sheet, had in before.items():
+        if (extra := counts()[sheet] - had - free[sheet]) > 0:
+            raise BuildError(
+                f"--fill put {extra} card(s) too many on the {fill.SHEET_NAMES[sheet]}; nothing was built. "
+                "Leave out the fill deck's last cards, or build without --fill"
+            )
+    if (missing := len(picks.cards) - len(fill_images())) > 0:
+        warn(f"warning: {missing} fill card(s) could not be fetched (errors above); their slots stay empty")
+    return len(fill_images())
 
 
 def stage_and_index(opts: BuildOptions) -> manifest.Recorder:
@@ -436,9 +520,16 @@ def run_build(opts: BuildOptions) -> BuildResult:
         raise BuildError("--foil cannot be combined with --defer-partial: the backlog prints on glossy")
     if opts.foil and opts.duplex_dfc:
         raise BuildError("a foil sheet is single-sided: give --split-faces with --foil")
+    if opts.fill and opts.test_mode:
+        raise BuildError("--fill cannot be combined with --test")
+    if opts.fill and opts.defer_partial:
+        raise BuildError(
+            "--fill fills the partial last page that --defer-partial leaves out: give one of them"
+        )
     engine.ensure_engine()
 
     deck = resolve_deck(opts)
+    filler = read_fill(opts)
     name = deck.name
     out = prepare_out(opts.out_parent, name)
     if deck.fetched is not None:
@@ -457,22 +548,14 @@ def run_build(opts: BuildOptions) -> BuildResult:
         )
         if split:
             log_split(split, deck.fmt)
+        if filler:
+            log(f"fill: each PDF's last page from {filler.name} ({len(filler.cards)} card(s))")
         return BuildResult(name, out, None, None, None, 0, 0)
 
     cache = ImageCache(cache_dir()) if opts.use_cache and not opts.test_mode else None
     stage_images(opts, deck, cache)
     if move_tokens_last():
         log("tokens moved to the end of the sheet order")
-    rec = manifest.Recorder.load()
-    local_files = {f.name for f in engine.images_in(engine.FRONT) if rec.lookup(f).image}
-    if opts.trims:
-        trimmed, unmatched = trim.apply_trims(opts.trims, local_files)
-        if unmatched:
-            raise BuildError(f"--trim: no card named {', '.join(repr(n) for n in unmatched)} in this deck")
-        log(
-            f"edge trim: {len(trimmed)} image(s) — " + ", ".join(f"{s.name} ({s.mm:g}mm)" for s in opts.trims)
-        )
-
     if opts.front_only:
         dropped = drop_backs(opts.front_only)
         missing = [n for n in opts.front_only if n not in dropped]
@@ -485,6 +568,18 @@ def run_build(opts: BuildOptions) -> BuildResult:
         log(f"--tokens-only: dropped {pruned} non-token image(s)")
         if not engine.images_in(engine.FRONT):
             raise BuildError("this deck produces no tokens")
+
+    filled = stage_fill(opts, filler, cache) if filler else 0
+
+    rec = manifest.Recorder.load()
+    local_files = {f.name for f in engine.images_in(engine.FRONT) if rec.lookup(f).image}
+    if opts.trims:
+        trimmed, unmatched = trim.apply_trims(opts.trims, local_files)
+        if unmatched:
+            raise BuildError(f"--trim: no card named {', '.join(repr(n) for n in unmatched)} in this deck")
+        log(
+            f"edge trim: {len(trimmed)} image(s) — " + ", ".join(f"{s.name} ({s.mm:g}mm)" for s in opts.trims)
+        )
 
     fronts = engine.images_in(engine.FRONT)
     cards = len(fronts)
@@ -551,7 +646,7 @@ def run_build(opts: BuildOptions) -> BuildResult:
         paper=opts.paper,
     ).write(out)
 
-    result = BuildResult(name, out, pdfs.pdf, pdfs.duplex_pdf, pdfs.dfc_count, printed)
+    result = BuildResult(name, out, pdfs.pdf, pdfs.duplex_pdf, pdfs.dfc_count, printed, filled=filled)
     if deferred:
         backlog = Backlog.at(out.parent)
         backlog.add(deferred)
@@ -590,6 +685,8 @@ def print_summary(r: BuildResult, opts: BuildOptions) -> None:
         log(f"  PDF:      {r.pdf}")
     if r.duplex_pdf:
         log(f"  Duplex:   {r.duplex_pdf} ({r.dfc_count} double-sided cards — manual duplex, long-edge flip)")
+    if r.filled:
+        log(f"  Filled:   {r.filled} card(s) from {opts.fill} on the last pages")
     log(f"  Notes:    mtg-proxy notes {r.name}")
     if r.out.parent == out_root().resolve():
         log("  Next:     mtg-proxy   (print and cut this run from the menu)")

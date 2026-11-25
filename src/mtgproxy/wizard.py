@@ -67,6 +67,12 @@ def _pick_run(message: str) -> Path | None:
     )
 
 
+def _ask_deck(message: str) -> str:
+    """A deck URL as typed, or a decklist path with ~ expanded and a drag-and-drop's quotes off."""
+    deck = _ask(questionary.text(message, validate=lambda t: bool(t.strip()))).strip()
+    return deck if "://" in deck else str(Path(deck.strip("'\"")).expanduser())
+
+
 # --- make ---------------------------------------------------------------------
 def make() -> None:
     picked = _ask(
@@ -78,18 +84,16 @@ def make() -> None:
                 Choice(
                     "foil: holographic sticker paper (holo queue, kiss-cut, faces as own stickers)", "foil"
                 ),
+                Choice("fill the last page of each PDF with cards from another deck", "fill"),
                 Choice("test gauge sheet instead of a deck (no Scryfall)", "test"),
             ],
         )
     )
-    deck = None
+    deck = fill = None
     if "test" not in picked:
-        deck = _ask(
-            questionary.text(
-                "Deck URL (Moxfield, Archidekt) or decklist path:", validate=lambda t: bool(t.strip())
-            )
-        )
-        deck = str(Path(deck.strip().strip("'\"")).expanduser()) if "://" not in deck else deck.strip()
+        deck = _ask_deck("Deck URL (Moxfield, Archidekt) or decklist path:")
+        if "fill" in picked:
+            fill = _ask_deck("Fill with cards from which deck (URL or decklist path):")
     result = cli.build_and_report(
         build.BuildOptions(
             deck=deck,
@@ -98,6 +102,7 @@ def make() -> None:
             test_mode="test" in picked,
             foil="foil" in picked,
             duplex_dfc="foil" not in picked,
+            fill=fill,
         )
     )
     if result is not None:

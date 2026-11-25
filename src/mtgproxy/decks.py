@@ -187,9 +187,13 @@ class FetchedDeck:
         return "\n".join(self.lines) + "\n"
 
 
-def fetch_json(url: str, timeout: int = 30) -> dict:
+def fetch_json(url: str, timeout: int = 30, body: dict | None = None) -> dict:
     # Plain urllib with a browser User-Agent; both sites answer that fine (2026-08).
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:  # fixed https hosts
         return json.load(r)
 
@@ -238,3 +242,31 @@ def is_double_sided(name: str, set_code: str = "", cn: str = "") -> bool | None:
     except (urllib.error.URLError, ValueError, OSError):
         return None
     return card.get("layout") in DOUBLE_SIDED_LAYOUTS
+
+
+COLLECTION_API = "https://api.scryfall.com/cards/collection"
+COLLECTION_MAX = 75  # identifiers Scryfall takes per request
+
+
+def are_double_sided(cards: list[tuple[str, str, str]]) -> list[bool | None]:
+    """``is_double_sided`` for many (name, set, cn) at once, 75 a request. None for a card Scryfall
+    doesn't know, and for every card of a request that fails."""
+    out: list[bool | None] = []
+    for start in range(0, len(cards), COLLECTION_MAX):
+        # Looked up by name, /cards/collection knows a double-faced card by its front face only.
+        chunk = [
+            (re.split(r"\s+//?\s+", name)[0], s.lower(), cn)
+            for name, s, cn in cards[start : start + COLLECTION_MAX]
+        ]
+        ids = [{"set": s, "collector_number": cn} if s and cn else {"name": name} for name, s, cn in chunk]
+        try:
+            found = fetch_json(COLLECTION_API, body={"identifiers": ids}).get("data", [])
+        except (urllib.error.URLError, ValueError, OSError):
+            found = []
+        two: dict[object, bool] = {}
+        for card in found:
+            double = card.get("layout") in DOUBLE_SIDED_LAYOUTS
+            two[(card["set"], card["collector_number"])] = double
+            two[re.split(r"\s+//\s+", card["name"])[0].lower()] = double
+        out += [two.get((s, cn) if s and cn else name.lower()) for name, s, cn in chunk]
+    return out
