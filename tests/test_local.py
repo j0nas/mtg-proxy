@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from natsort import natsorted
+from PIL import Image
 from typer.testing import CliRunner
 
 from conftest import needs_engine
@@ -130,6 +131,32 @@ def test_split_deck(images):
     assert [c.name for c in s.basics] == ["Plains"] and "Plains" not in [c.name for c in s.local + s.fetched]
     assert (s.local_cards, s.fetched_cards, s.basics_left_out) == (3, 2, 3)
     assert "3 basic land(s) left out (--basics prints them)" in s.summary()
+
+
+def test_split_deck_real_backs(images):
+    imgs = LocalImages.from_dir(images)
+    s = split_deck(
+        DECK, "moxfield", imgs, skip_basics=False, read_lines=moxfield_lines, real_backs=["counterspell"]
+    )
+    assert [c.name for c in s.real_back] == ["Counterspell"] and s.real_back[0] in s.local
+    assert s.positions == [2, 5, 6]  # Counterspell is fetched too, for the real card behind its image
+    assert s.fetch_text.endswith("Insectile Aberration (SLD) 2367\n1 Counterspell (SLZ) 99\n")
+    assert (
+        "; 1 of the local card(s) on the duplex sheet with the real card behind (--real-back)" in s.summary()
+    )
+    with pytest.raises(LocalImageError, match=r"no deck line with an image in .* for 'Sol Ring'"):
+        split_deck(
+            DECK, "moxfield", imgs, skip_basics=False, read_lines=moxfield_lines, real_backs=["Sol Ring"]
+        )
+    with pytest.raises(LocalImageError, match=r"can't read '1 Aminatou, the Fateshifter'.*-f mtga"):
+        split_deck(
+            DECK,
+            "moxfield",
+            imgs,
+            skip_basics=False,
+            read_lines=moxfield_lines,
+            real_backs=["Aminatou, the Fateshifter"],
+        )
 
 
 @needs_engine
@@ -295,6 +322,36 @@ def test_stage_images_all_local_never_runs_the_fetch(tmp_path, images, fake_engi
     ]  # fmt: skip
 
 
+def test_stage_images_real_back_puts_the_alter_on_the_duplex_sheet(tmp_path, images, fake_engine):
+    (images / "Counterspell.JPG").unlink()
+    Image.new("RGB", (63, 88), "purple").save(images / "counterspell.jpg")
+    _stage(tmp_path, fake_engine, images, real_backs=["Counterspell"])
+    assert fake_engine.looked_up == ["Sol Ring", "Delver of Secrets // Insectile Aberration", "Counterspell"]
+    # The alter is staged as PNG, the real card renamed behind it: the engine pairs them by file name.
+    with Image.open(fake_engine.front / "6Counterspell1.png") as im:
+        assert (im.format, im.size) == ("PNG", (63, 88))
+    assert (fake_engine.ds / "6Counterspell1.png").read_bytes() == b"front"
+    main, duplex = manifest.partition(duplex_dfc=True)
+    assert "6Counterspell1.png" not in [p.name for p in main]
+    assert [p.name for p in duplex] == ["5DelverofSecretsInsectileAberration1.png", "6Counterspell1.png"]
+    c = manifest.make_sheet(manifest.DUPLEX, duplex, "d.pdf", 9, manifest.Recorder.load()).cards[1]
+    assert (c.name, c.set, c.cn, c.dfc, c.image) == (
+        "Counterspell",
+        "slz",
+        "99",
+        True,
+        str(images / "counterspell.jpg"),
+    )
+
+
+def test_real_back_refuses_a_double_faced_card(tmp_path, images, fake_engine):
+    Image.new("RGB", (63, 88)).save(images / "delver-of-secrets.png")
+    with pytest.raises(BuildError, match="double-faced card with a back of its own"):
+        _stage(tmp_path, fake_engine, images, real_backs=["Delver of Secrets"])
+    with pytest.raises(BuildError, match="--real-back names a card printed from --images"):
+        build.run_build(BuildOptions(deck=str(tmp_path / "aminatou.txt"), real_backs=["Counterspell"]))
+
+
 def test_local_split_errors_and_bad_dir_keeps_the_last_images(tmp_path, images, fake_engine):
     deck = tmp_path / "d.txt"
     deck.write_text("1 Counterspell\n")
@@ -310,8 +367,9 @@ def test_local_split_errors_and_bad_dir_keeps_the_last_images(tmp_path, images, 
 
 
 def test_images_are_recorded_and_rebuild_passes_them_back(tmp_path, monkeypatch):
-    o = BuildOptions(images=Path("/cards"))
+    o = BuildOptions(images=Path("/cards"), real_backs=["Athreos, God of Passage"])
     assert o.recorded()["images"] == "/cards" and BuildOptions().recorded()["images"] is None
+    assert o.recorded()["real_backs"] == ["Athreos, God of Passage"]
     deck = tmp_path / "d.txt"
     deck.write_text("1 Counterspell\n")
     seen = {}
@@ -324,11 +382,12 @@ def test_images_are_recorded_and_rebuild_passes_them_back(tmp_path, monkeypatch)
     monkeypatch.setattr(manifest, "partition", lambda duplex_dfc: ([], []))
     monkeypatch.setattr(manifest, "cards_per_page", lambda: 9)
     info = SimpleNamespace(
-        decklist=str(deck), options={"images": "/cards", "include_basics": True},
+        decklist=str(deck), options={"images": "/cards", "include_basics": True, "real_backs": ["Counterspell"]},
         cards=0, deferred=0, pdf=None, duplex_pdf=None,
     )  # fmt: skip
     manifest.rebuild(tmp_path, info)
     assert seen["opts"].images == Path("/cards") and seen["opts"].include_basics
+    assert seen["opts"].real_backs == ["Counterspell"]
 
 
 def test_gather_copies_queued_images_by_slug(tmp_path, images):

@@ -60,6 +60,7 @@ class BuildOptions:
     defer_partial: bool = False  # partial last page of each sheet → BACKLOG.txt instead of the PDF
     front_only: list[str] = field(default_factory=list)  # DFC names to print as a single-sided front
     images: Path | None = None  # --images: your own card images, printed instead of fetching (local.py)
+    real_backs: list[str] = field(default_factory=list)  # --real-back: local cards with the real card behind
     foil: bool = False  # --foil: for holographic sticker paper (the holo queue, the foil cut preset)
     fill: str | None = None  # --fill: deck URL or decklist whose cards fill each PDF's last page (fill.py)
 
@@ -80,6 +81,7 @@ class BuildOptions:
             "tokens_only": self.tokens_only,
             "fetch_args": list(self.fetch_args),
             "images": str(self.images) if self.images else None,
+            "real_backs": list(self.real_backs),
             "fill": self.fill,
         }
 
@@ -174,13 +176,17 @@ def local_split(opts: BuildOptions, deck: ResolvedDeck) -> local.Split | None:
     except local.LocalImageError as e:
         raise BuildError(str(e)) from e
     assert deck.path is not None
-    return local.split_deck(
-        deck.path.read_text(),
-        deck.fmt,
-        images,
-        skip_basics="--skip_basics" in fetch_args_for(opts),
-        read_lines=engine.read_deck_lines,
-    )
+    try:
+        return local.split_deck(
+            deck.path.read_text(),
+            deck.fmt,
+            images,
+            skip_basics="--skip_basics" in fetch_args_for(opts),
+            read_lines=engine.read_deck_lines,
+            real_backs=opts.real_backs,
+        )
+    except local.LocalImageError as e:
+        raise BuildError(str(e)) from e
 
 
 def log_split(split: local.Split, fmt: str) -> None:
@@ -219,17 +225,50 @@ def stage_images(opts: BuildOptions, deck: ResolvedDeck, cache: ImageCache | Non
         engine.fetch_cards(deck.path, deck.fmt, fetch_args_for(opts))
     else:
         log_split(split, deck.fmt)
-        if split.fetched:
+        if split.to_fetch:
             # The engine reads a copy without the local lines, in the deck's own format.
             with tempfile.TemporaryDirectory() as tmp:
                 rest = Path(tmp) / deck.path.name
                 rest.write_text(split.fetch_text)
                 engine.fetch_cards(rest, deck.fmt, fetch_args_for(opts))
+        real = put_real_backs(split.real_back, rec)
         for card, _ in local.stage(split.local, engine.FRONT):
-            rec.record(card.pos, local.clean(card.name), card.name, "", "", image=str(card.image))
+            p = real.get(card.pos)
+            set_code, cn = (p.set, p.cn) if p else ("", "")
+            rec.record(card.pos, local.clean(card.name), card.name, set_code, cn, image=str(card.image))
     rec.save()
     if cache is not None and (cache.hits or cache.misses):
         log(f"image cache: {cache.hits} hit(s), {cache.misses} download(s) → {cache.dir}")
+
+
+def put_real_backs(cards: list[local.Line], rec: manifest.Recorder) -> dict[int, manifest.Printing]:
+    """--real-back: the engine fetched these cards like any other line. Move each copy of the real
+    card from game/front to game/double_sided under the name its local image is staged by, so the
+    image prints on the duplex sheet with the real card behind it. Returns each card's real printing
+    by deck line, which the manifest keeps beside the image."""
+    found: dict[int, manifest.Printing] = {}
+    for c in cards:
+        hits = [
+            (key.split(":", 1)[1], p)
+            for key, p in rec.seen.items()
+            if key.split(":", 1)[0] == str(c.pos) and not p.token
+        ]
+        if not hits:
+            raise BuildError(f"--real-back {c.name!r}: the real card was not fetched (errors above)")
+        clean, printing = hits[0]
+        for n in range(1, c.qty + 1):
+            stem = f"{c.pos}{clean}{n}"
+            real = next((f for f in engine.images_in(engine.FRONT) if f.stem == stem), None)
+            if real is None:
+                raise BuildError(f"--real-back {c.name!r}: the real card's image {stem} is missing")
+            if (engine.DOUBLE_SIDED / real.name).exists():
+                raise BuildError(
+                    f"--real-back {c.name!r} is a double-faced card with a back of its own; "
+                    "--real-back takes single-faced cards"
+                )
+            real.rename(engine.DOUBLE_SIDED / local.staged_name(c, n))
+        found[c.pos] = printing
+    return found
 
 
 TOKEN_FILE = re.compile(r"^(\d+)(.+)(_token\d+\.\w+)$")
@@ -512,6 +551,8 @@ def run_build(opts: BuildOptions) -> BuildResult:
         raise BuildError("--tokens-only cannot be combined with --test")
     if opts.images and opts.test_mode:
         raise BuildError("--images cannot be combined with --test")
+    if opts.real_backs and not opts.images:
+        raise BuildError("--real-back names a card printed from --images: give --images too")
     if opts.foil and opts.test_mode:
         raise BuildError("--foil cannot be combined with --test")
     # The backlog prints on glossy, and holographic sticker paper takes one side: a foil card belongs

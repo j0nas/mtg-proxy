@@ -57,6 +57,7 @@ class SlotCard:
     token: bool = False
     dfc: bool = False
     image: str = ""  # the local image it was printed from (--images); a reprint uses it again
+    # A card with both an image and dfc is an alter (--real-back): the image with the real card behind.
 
     @property
     def line(self) -> str:
@@ -293,6 +294,7 @@ def rebuild(run_dir: Path, info) -> dict[str, Sheet]:
         tokens_only=o.get("tokens_only", False),
         fetch_args=list(o.get("fetch_args", [])),
         images=Path(o["images"]) if o.get("images") else None,
+        real_backs=list(o.get("real_backs", [])),
     )
     rec = build.stage_and_index(opts)
     main, duplex = partition(opts.duplex_dfc)

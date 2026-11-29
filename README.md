@@ -162,12 +162,20 @@ Annex`. Case, punctuation and the line's set and number don't matter; .jpg and .
 ```sh
 mtg-proxy make decks/aminatou.txt -f moxfield --basics --images cards/
 mtg-proxy make decks/aminatou.txt -f moxfield --images cards/ --dry-run   # how many from cards/, how many fetched
+mtg-proxy make <deck-url> --images alters/ --real-back "Athreos, God of Passage"   # the alter, real card behind
 ```
 
 - Every deck line with an image prints from it, as many copies as the line asks for, and is never
   looked up. The rest is fetched as usual. The sheet keeps the decklist's order.
 - An image is one face: a double-faced name prints as a single-sided card, never on the duplex
   sheet.
+- `--real-back CARD` makes the image an alter: that card goes on the duplex sheet with the real
+  card behind it, the printing the deck line names (or the engine's pick), so the card is known
+  turned over. Repeat it for each alter; it takes single-faced cards only, since a double-faced one
+  has a back of its own. The line is fetched for the back, so it needs a set and number in the
+  moxfield and archidekt formats, and it brings its tokens with `-t`. Both faces are staged as PNG,
+  because the engine pairs a front with its back by file name. `redo` and `backlog build` print an
+  alter as one again.
 - Basics follow `--basics` like fetched ones: skipped unless you ask for them.
 - Images should be the whole card at 63 × 88 mm, full bleed, at any resolution. The engine scales
   them to the card and builds the bleed from their edge, as it does for scans. `--trim all` leaves
@@ -176,7 +184,7 @@ mtg-proxy make decks/aminatou.txt -f moxfield --images cards/ --dry-run   # how 
 - Line-by-line formats only (mtga, moxfield, archidekt, mtgo, deckstats, simple) and deck URLs.
   The moxfield and archidekt formats skip a line without `(SET) number` unless it has an image;
   `-f mtga` reads both kinds.
-- A card from an image brings no tokens with `-t`, since it is never looked up.
+- A card from an image brings no tokens with `-t`, since it is never looked up (an alter does).
 
 ### Sheet layout
 

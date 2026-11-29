@@ -11,18 +11,25 @@ other lines, exactly as written, and :func:`stage` copies the images into game/f
 engine's own file names, ``<index><CleanName><copy>.<ext>``. Every card's index is its line
 number in the original decklist (:func:`place_indices` renumbers the engine's), so the sheet
 keeps the deck's order, and trimming, the manifest and the PDF treat a local card like any
-other. A local image is always one face, even for a double-faced name: it never gets a back in
-game/double_sided, so it never goes to the duplex PDF, and nothing about it is looked up.
+other. A local image is one face, even for a double-faced name: it gets no back in
+game/double_sided, so it prints on the main PDF, and nothing about it is looked up.
+
+``--real-back CARD`` (an alter) is the exception: that line is fetched too, and the build moves the
+real card's image to game/double_sided under the name the local image is staged by, so the pair
+prints on the duplex PDF with the real card behind the image. Both are staged as PNG, the format
+the engine fetches in, since the engine pairs a front with its back by the exact file name.
 """
 
 from __future__ import annotations
 
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
+
+from PIL import Image
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 # Decklist formats the engine reads line by line, offline. The others carry their own image
@@ -109,6 +116,7 @@ class Line:
     name: str
     qty: int
     image: Path | None = None
+    real_back: bool = False  # --real-back: also fetched, the real card prints behind the image
 
 
 @dataclass
@@ -139,16 +147,30 @@ class Split:
         return self.skip_basics and is_basic(c.name)
 
     @property
+    def real_back(self) -> list[Line]:
+        """Local cards that print with the real card on their back (--real-back)."""
+        return [c for c in self.local if c.real_back]
+
+    @property
+    def to_fetch(self) -> list[Line]:
+        """What the engine fetches, in deck order: the lines without an image and the real backs."""
+        return sorted(self.fetched + self.real_back, key=lambda c: c.pos)
+
+    @property
     def positions(self) -> list[int]:
         """The deck line of the engine's k-th card (k = 1..): see :func:`place_indices`."""
-        return [c.pos for c in self.fetched]
+        return [c.pos for c in self.to_fetch]
 
     @property
     def fetch_text(self) -> str:
-        return "".join(c.text + "\n" for c in self.fetched)
+        return "".join(c.text + "\n" for c in self.to_fetch)
 
     def summary(self) -> str:
         text = f"local images: {self.local_cards} card(s) from {self.images.dir}, {self.fetched_cards} from Scryfall"
+        if backs := sum(c.qty for c in self.real_back):
+            text += (
+                f"; {backs} of the local card(s) on the duplex sheet with the real card behind (--real-back)"
+            )
         if self.basics_left_out:
             text += f"; {self.basics_left_out} basic land(s) left out (--basics prints them)"
         if self.unused:
@@ -171,7 +193,13 @@ class Split:
 
 
 def split_deck(
-    text: str, fmt: str, images: LocalImages, *, skip_basics: bool, read_lines: ReadLines
+    text: str,
+    fmt: str,
+    images: LocalImages,
+    *,
+    skip_basics: bool,
+    read_lines: ReadLines,
+    real_backs: Collection[str] = (),
 ) -> Split:
     """Which lines of ``text`` print from ``images`` and which the engine fetches.
 
@@ -179,23 +207,45 @@ def split_deck(
     an image is fetched only if the engine reads it, and then exactly as written. A line with
     an image is local whatever the format makes of it, so a moxfield list's bare ``1 Counterspell``
     lines, which the engine's moxfield parser skips, still find their image.
+
+    ``real_backs`` names local cards that also print the real card behind their image: their line
+    must have an image, and the engine must read it, since the real card is fetched from it.
     """
     lines = text.splitlines()
     split = Split(images, skip_basics)
     used: set[Path] = set()
+    want = {slug(n): n for n in real_backs}
     for pos, (line, engine_view) in enumerate(zip(lines, read_lines(lines, fmt), strict=True), 1):
         mine = read_line(line)
         image = images.match(mine[0]) if mine else None
         if mine and image:
             used.add(image)
-            card = Line(pos, line, mine[0], mine[1], image)
+            card = Line(pos, line, mine[0], mine[1], image, real_back=slug(mine[0]) in want)
+            if card.real_back:
+                want.pop(slug(card.name))
+                if engine_view is None:
+                    raise LocalImageError(
+                        f"--real-back {card.name!r}: the {fmt} format can't read {line.strip()!r}, "
+                        "so the real card can't be fetched (give the line a set and number, or use -f mtga)"
+                    )
             (split.basics if skip_basics and is_basic(card.name) else split.local).append(card)
         elif engine_view is not None:
             split.fetched.append(Line(pos, line, mine[0] if mine else engine_view[0], engine_view[3]))
         elif mine:
             split.unread.append(Line(pos, line, *mine))
+    if want:
+        raise LocalImageError(
+            f"--real-back: no deck line with an image in {images.dir} for {', '.join(map(repr, want.values()))}"
+        )
     split.unused = [p for p in images.by_slug.values() if p not in used]
     return split
+
+
+def staged_name(c: Line, n: int) -> str:
+    """The file name copy ``n`` of a local card is staged by, in game/front (and, for a real back,
+    game/double_sided): the engine's ``<index><CleanName><copy>``, as PNG for a real back."""
+    assert c.image is not None
+    return f"{c.pos}{clean(c.name)}{n}{'.png' if c.real_back else c.image.suffix.lower()}"
 
 
 def stage(cards: list[Line], front: Path) -> list[tuple[Line, Path]]:
@@ -205,8 +255,12 @@ def stage(cards: list[Line], front: Path) -> list[tuple[Line, Path]]:
     for c in cards:
         assert c.image is not None
         for n in range(1, c.qty + 1):
-            dst = front / f"{c.pos}{clean(c.name)}{n}{c.image.suffix.lower()}"
-            shutil.copyfile(c.image, dst)
+            dst = front / staged_name(c, n)
+            if dst.suffix == c.image.suffix.lower():
+                shutil.copyfile(c.image, dst)
+            else:
+                with Image.open(c.image) as im:
+                    im.save(dst)  # a real back's front as PNG, lossless
             staged.append((c, dst))
     return staged
 

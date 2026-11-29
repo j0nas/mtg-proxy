@@ -238,6 +238,17 @@ def test_cli_redo_and_backlog_build_reprint_local_images(tmp_path, monkeypatch):
     assert r.exit_code == 1 and "local image missing: /nowhere/counterspell.jpg" in r.output
     assert not (tmp_path / "c").exists()
 
+    # An alter (--real-back) comes back as one: its image, with the real printing behind it.
+    alter = SlotCard(
+        "4Counterspell1.png", "Counterspell", "slz", "99", dfc=True, image=str(cards / "counterspell.jpg")
+    )
+    bl = Backlog.at(tmp_path)
+    bl.entries = [Entry.from_slot(alter, "deck", "d1.1", None)]
+    bl.save()
+    r = runner.invoke(app, ["backlog", "build", "-o", str(tmp_path), "--name", "d"])
+    assert r.exit_code == 0, r.output
+    assert built["deck"] == "1 Counterspell (SLZ) 99\n" and built["opts"].real_backs == ["Counterspell"]
+
 
 def test_cli_redo_and_backlog(tmp_path, monkeypatch):
     monkeypatch.setattr("mtgproxy.cli._per_page", lambda: 8)

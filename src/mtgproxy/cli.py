@@ -154,9 +154,20 @@ def make(
             help=(
                 "folder of your own card images, one per card, named by its front face "
                 "(fell-the-profane.jpg, norn-s-annex.png): those deck lines print from the image, "
-                "single-sided, the rest is fetched"
+                "single-sided unless --real-back names them, the rest is fetched"
             ),
             file_okay=False,
+        ),
+    ] = None,
+    real_backs: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--real-back",
+            metavar="CARD",
+            help=(
+                "an alter: print this card's --images picture on the duplex sheet with the real card "
+                "(the deck line's printing) on its back. Single-faced cards. Repeatable."
+            ),
         ),
     ] = None,
     tokens: Annotated[
@@ -279,6 +290,7 @@ def make(
         trims=trim_specs,
         defer_partial=defer_partial,
         images=images.resolve() if images else None,  # absolute: run.json keeps it for rebuilds
+        real_backs=real_backs or [],
         foil=foil,
         fill=fill,
     )
@@ -1117,6 +1129,7 @@ def build_backlog(
         print_mode=print_,
         trims=[trim.TrimSpec(n, mm) for n, mm in trims.items()],
         images=images,
+        real_backs=[c.name for c in cards if c.image and c.dfc],  # alters: the real card behind
     )
     try:
         result = build.run_build(opts)
