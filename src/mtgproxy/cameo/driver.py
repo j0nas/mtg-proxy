@@ -832,7 +832,7 @@ def locate(
     bottom edge is pinned to 0.19 mm.
 
     The right and bottom edges, because nothing but blank paper lies past them on any sheet: the
-    deck box prints nothing within 6 mm of a mark's legs (formeriet MARK_QUIET), a proxy sheet's
+    deck box prints nothing within 4 mm of a mark (formeriet MARK_QUIET), a proxy sheet's
     cards start below the square's row. Past the top and left edges lies the paper's edge, which a
     laminated sheet's pouch shows as dark as ink 5 mm out on the deck box. So paper beside the square
     that reads like ink, LOCATE_SPAN right of its middle or out to an edge more than LIFTED_EDGE past
