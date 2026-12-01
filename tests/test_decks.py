@@ -10,7 +10,6 @@ from mtgproxy import decks
 from mtgproxy.decks import (
     DeckError,
     archidekt_entries,
-    edhland_entries,
     fetch_deck,
     match_source,
     moxfield_entries,
@@ -116,17 +115,17 @@ def test_fetch_deck_errors(monkeypatch, moxfield_json):
         fetch_deck("https://moxfield.com/decks/nope")
 
 
-# --- edh.land share links (payloads from tests/fixtures/lzstring.json) -------
-LZ = json.loads((Path(__file__).parent / "fixtures" / "lzstring.json").read_text())
+# --- edh.land share links (tests/fixtures/edhland_share.json, in the shape the API answers) ---
+SHARE = json.loads((Path(__file__).parent / "fixtures" / "edhland_share.json").read_text())
 
 
 @pytest.mark.parametrize(
     ("ref", "expected"),
     [
-        (f"https://edh.land/#d={LZ['small']}", ("edh.land", LZ["small"])),
-        (f"edh.land/#d={LZ['small']}", ("edh.land", LZ["small"])),
-        (f"https://edh.land/#import={LZ['small']}", None),
-        (f"http://localhost:5173/#d={LZ['small']}", None),
+        ("https://edh.land/s/2uZa835SGF", ("edh.land", "2uZa835SGF")),
+        ("edh.land/s/2uZa835SGF", ("edh.land", "2uZa835SGF")),
+        ("https://edh.land/#d=N4IgbiBcCMA0IDso", None),
+        ("http://localhost:5173/s/2uZa835SGF", None),
     ],
 )
 def test_match_edhland_link(ref, expected):
@@ -134,31 +133,38 @@ def test_match_edhland_link(ref, expected):
     assert (got and (got[0].name, got[1])) == expected
 
 
-def test_edhland_link_reads_without_network(monkeypatch):
-    def no_network(*args, **kwargs):
-        raise AssertionError("an edh.land link needs no fetch")
-
-    monkeypatch.setattr(decks, "fetch_json", no_network)
-    d = fetch_deck(f"https://edh.land/#d={LZ['small']}")
+def test_edhland_link_reads_the_shared_deck(monkeypatch):
+    asked = []
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: asked.append(url) or SHARE)
+    d = fetch_deck("https://edh.land/s/2uZa835SGF")
+    assert asked == ["https://edh.land/api/shares/2uZa835SGF"]
     assert (d.source, d.name, d.board) == ("edh.land", "Lim-Dûl 🧟 test", "main")
-    # The commander, the cards by front-face name, basics counted, a basic at 0 left out.
-    assert d.lines == ["1 Delver of Secrets", "1 Lim-Dûl the Necromancer", "1 Æther Vial", "3 Swamp"]
+    # The commander and partner, the cards by front-face name, basics counted, one at 0 left out.
+    assert d.lines == [
+        "1 Krenko, Mob Boss",
+        "1 Sol Ring",
+        "1 Tymna the Weaver",
+        "1 Valakut Awakening",
+        "1 Æther Vial",
+        "3 Mountain",
+    ]
 
 
-def test_edhland_partner_and_a_whole_deck():
-    deck = decks.edhland_payload(LZ["big"])
-    assert deck["name"] == "Krenko, Mob Boss"  # a link with no name: the commander's
-    e = edhland_entries(deck, "main")
-    assert len(e.lines) == 123 and "25 Mountain" in e.lines
-    assert "1 Krenko, Mob Boss" in e.lines and "1 Tymna the Weaver" in e.lines
+def test_edhland_bare_id_with_source(monkeypatch):
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: SHARE)
+    assert fetch_deck("2uZa835SGF", source_name="edh.land").source == "edh.land"
 
 
-def test_edhland_errors():
+def test_edhland_errors(monkeypatch):
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: SHARE)
     with pytest.raises(
         DeckError, match="board 'side' of 'Lim-Dûl 🧟 test' is empty \\(non-empty boards: main\\)"
     ):
-        fetch_deck(f"https://edh.land/#d={LZ['small']}", "side")
-    with pytest.raises(DeckError, match=r"doesn't hold a deck.*single quotes"):
-        fetch_deck(f"https://edh.land/#d={LZ['small'][:40]}")
-    with pytest.raises(DeckError, match=r"newer edh\.land"):
-        fetch_deck(f"https://edh.land/#d={LZ['v2']}")
+        fetch_deck("https://edh.land/s/2uZa835SGF", "side")
+
+    def gone(url, timeout=30):
+        raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+
+    monkeypatch.setattr(decks, "fetch_json", gone)
+    with pytest.raises(DeckError, match=r"no deck is shared at edh\.land/s/2uZa835SGF"):
+        fetch_deck("https://edh.land/s/2uZa835SGF")

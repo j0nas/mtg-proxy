@@ -1,0 +1,14 @@
+{
+ "basics": {"Island": 0, "Mountain": 3},
+ "bracket": 2,
+ "cards": [
+  {"fit": "Krenko, Mob Boss", "id": "fc817e07-c1f3-469f-9cf7-0945dea7400f", "name": "Sol Ring", "parent": "Krenko, Mob Boss", "slug": "sol-ring"},
+  {"id": "795df2ee-fbfc-4961-852c-e3ec50cc52da", "name": "Æther Vial", "slug": "aether-vial"},
+  {"id": "8f2c9a0b-0000-4000-8000-000000000003", "name": "Valakut Awakening", "parent": "Sol Ring", "slug": "valakut-awakening"}
+ ],
+ "colorIdentity": ["R", "W"],
+ "commander": {"id": "c1d2e3f4-0000-4000-8000-000000000001", "name": "Krenko, Mob Boss", "slug": "krenko-mob-boss"},
+ "name": "Lim-Dûl 🧟 test",
+ "partner": {"id": "c1d2e3f4-0000-4000-8000-000000000002", "name": "Tymna the Weaver", "slug": "tymna-the-weaver"},
+ "v": 1
+}

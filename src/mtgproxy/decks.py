@@ -1,14 +1,14 @@
-"""Fetch a deck from Moxfield or Archidekt, or read an edh.land share link, as an
-MTGA-format decklist.
+"""Fetch a deck from Moxfield, Archidekt or an edh.land share link as an MTGA-format
+decklist.
 
 Moxfield and Archidekt expose the JSON their own front-ends load (unofficial but
 stable). Every line from them carries the exact printing chosen on the site
 (set + collector number) — the Scryfall fetch honors those over its
 --prefer_* art flags. Private decks are not reachable.
 
-An edh.land share link holds the whole deck in its hash, so nothing is fetched. Its
-lines carry names only: edh.land has no printing picker, so the fetch picks printings
-by its --prefer_* flags.
+An edh.land share link (edh.land/s/<id>) is read from edh.land's own API. Its lines
+carry names only: edh.land has no printing picker, so the fetch picks printings by
+its --prefer_* flags.
 
 Boards are unified across sources:
 
@@ -32,8 +32,6 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-
-from .lzstring import LZStringError, decompress_from_encoded_uri_component
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -135,35 +133,21 @@ def archidekt_entries(deck: dict, board: str) -> Entries:
 
 
 # --- edh.land ---------------------------------------------------------------
-# edh.land keeps decks in the browser, and its deck panel's "Share link" carries the whole
-# deck in the URL's hash: #d=<lz-string compressToEncodedURIComponent of a JSON payload>
-# (encodeShare in edh.land's src/lib/deckio.ts, in the formeriet workspace). The payload's
-# fields used here: n the deck's name, c and p the commander and partner as [name, id, slug],
-# k the cards as [name, id, slug, parent], b the basics as {name: count}. Names are front
-# faces, which Scryfall's exact-name lookup takes.
-EDHLAND_LINK = re.compile(r"edh\.land/[^#\s]*#d=([A-Za-z0-9+$-]+)")
-
-
-def edhland_payload(packed: str) -> dict:
-    """The deck a share link's #d= value packs, with its name under "name" like the sites'."""
-    try:
-        deck = json.loads(decompress_from_encoded_uri_component(packed))
-    except (LZStringError, ValueError) as e:
-        raise DeckError(
-            f"that edh.land link doesn't hold a deck ({e}). Copy it again with Share link, and in a"
-            " shell put it in single quotes: it can hold a $, which double quotes expand"
-        ) from e
-    if not isinstance(deck, dict) or deck.get("v") != 1 or not deck.get("c"):
-        raise DeckError("that edh.land link is from a newer edh.land than this reader knows")
-    return {**deck, "name": deck.get("n") or deck["c"][0]}
+# edh.land's Share link stores the deck on edh.land's server and copies edh.land/s/<id>; the
+# API answers the stored deck as JSON (worker/shares.ts in edh.land, in the formeriet
+# workspace). The fields read here: name; commander and partner as {name, id, slug}; cards as
+# [{name, ...}], one each, by front-face name, which Scryfall's exact-name lookup takes; basics
+# as {name: count}.
+EDHLAND_API = "https://edh.land/api/shares/{}"
 
 
 def edhland_entries(deck: dict, board: str) -> Entries:
     counts: dict[str, int] = {}
-    for card in [deck.get("c"), deck.get("p"), *deck.get("k", [])]:
-        if card and card[0]:
-            counts[card[0]] = counts.get(card[0], 0) + 1
-    for name, n in (deck.get("b") or {}).items():
+    for card in [deck.get("commander"), deck.get("partner"), *deck.get("cards", [])]:
+        name = (card or {}).get("name")
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    for name, n in (deck.get("basics") or {}).items():
         if n > 0:
             counts[name] = counts.get(name, 0) + n
     lines = [format_line(n, name, "", "") for name, n in counts.items()] if board == "main" else []
@@ -175,10 +159,12 @@ def edhland_entries(deck: dict, board: str) -> Entries:
 class Source:
     name: str
     url_pattern: re.Pattern[str]
-    # The deck's JSON from its id (the site's API, or the link itself for edh.land).
+    # The deck's JSON from its id, from the site's API.
     load: Callable[[str], dict]
     entries: Callable[[dict, str], Entries]
     id_pattern: re.Pattern[str]
+    # What a 403 or 404 means, for the error message.
+    missing: str = "{source} deck {id!r} not found — private decks are not visible"
 
 
 SOURCES = (
@@ -198,10 +184,11 @@ SOURCES = (
     ),
     Source(
         "edh.land",
-        EDHLAND_LINK,
-        edhland_payload,
+        re.compile(r"edh\.land/s/([0-9A-Za-z]{10})"),
+        lambda deck_id: fetch_json(EDHLAND_API.format(deck_id)),
         edhland_entries,
-        re.compile(r"[A-Za-z0-9+$-]+"),
+        re.compile(r"[0-9A-Za-z]{10}"),
+        "no deck is shared at edh.land/s/{id}; copy the link again with Share link",
     ),
 )
 
@@ -265,7 +252,7 @@ def fetch_deck(ref: str, board: str = "main", source_name: str | None = None) ->
         deck = src.load(deck_id)
     except urllib.error.HTTPError as e:
         if e.code in (403, 404):
-            raise DeckError(f"{src.name} deck {deck_id!r} not found — private decks are not visible") from e
+            raise DeckError(src.missing.format(source=src.name, id=deck_id)) from e
         raise DeckError(f"{src.name} API returned HTTP {e.code}") from e
     except urllib.error.URLError as e:
         raise DeckError(f"{src.name} unreachable: {e.reason}") from e
