@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
-from . import engine, fill, freshness, layout, local, manifest, notes, printing, printings, trim
+from . import engine, fill, freshness, layout, local, manifest, notes, printing, printings, scans, trim
 from .backlog import Backlog, Entry
 from .cache import ImageCache
 from .decks import FetchedDeck, are_double_sided, fetch_deck, is_deck_url
@@ -97,6 +97,7 @@ class BuildResult:
     deferred: list[Entry] = field(default_factory=list)
     backlog: Path | None = None
     filled: int = 0  # cards of another deck on the last pages (--fill)
+    blurry: list[scans.Blurry] = field(default_factory=list)  # cards whose image measures blurry (scans.py)
 
 
 def log(msg: str) -> None:
@@ -234,8 +235,10 @@ def stage_images(opts: BuildOptions, deck: ResolvedDeck, cache: ImageCache | Non
         real = put_real_backs(split.real_back, rec)
         for card, _ in local.stage(split.local, engine.FRONT):
             p = real.get(card.pos)
-            set_code, cn = (p.set, p.cn) if p else ("", "")
-            rec.record(card.pos, local.clean(card.name), card.name, set_code, cn, image=str(card.image))
+            set_code, cn, scan = (p.set, p.cn, p.scan) if p else ("", "", "")
+            rec.record(
+                card.pos, local.clean(card.name), card.name, set_code, cn, image=str(card.image), scan=scan
+            )
     rec.save()
     if cache is not None and (cache.hits or cache.misses):
         log(f"image cache: {cache.hits} hit(s), {cache.misses} download(s) → {cache.dir}")
@@ -653,6 +656,8 @@ def run_build(opts: BuildOptions) -> BuildResult:
             c = rec.lookup(f)
             c.dfc = (engine.DOUBLE_SIDED / f.name).is_file()
             deferred.append(Entry.from_slot(c, name, "deferred", _trim_for(c, trims)))
+    files = {manifest.MAIN: pdfs.main, manifest.DUPLEX: pdfs.duplex}
+    blurry = scans.with_sharp(blurry_cards(files, sheets, rec)) if sheets else []
     printed = len(pdfs.main) + len(pdfs.duplex)
 
     (out / NOTES_NAME).write_text(
@@ -685,9 +690,12 @@ def run_build(opts: BuildOptions) -> BuildResult:
         code=freshness.versions(),
         marks=layout.printed_marks(),
         paper=opts.paper,
+        blurry=[b.as_dict() for b in blurry],
     ).write(out)
 
-    result = BuildResult(name, out, pdfs.pdf, pdfs.duplex_pdf, pdfs.dfc_count, printed, filled=filled)
+    result = BuildResult(
+        name, out, pdfs.pdf, pdfs.duplex_pdf, pdfs.dfc_count, printed, filled=filled, blurry=blurry
+    )
     if deferred:
         backlog = Backlog.at(out.parent)
         backlog.add(deferred)
@@ -697,6 +705,8 @@ def run_build(opts: BuildOptions) -> BuildResult:
     # Optional: print through the PC's Epson driver. The duplex PDF is deliberately NOT
     # sent — manual duplex on photo paper is a hands-on job.
     if opts.print_mode and pdfs.pdf:
+        if main_blurry := scans.on_sheet(blurry, manifest.MAIN):
+            scans.shout(scans.warning(main_blurry))
         try:
             printing.print_pdf(pdfs.pdf, opts.paper, say=log)
         except printing.PrintError as e:
@@ -717,6 +727,36 @@ def _trim_for(c: manifest.SlotCard, trims: dict[str, float]) -> float | None:
     return by_key.get(trim.clean_name(c.name), None if c.image else by_key.get("all"))
 
 
+def blurry_cards(
+    files: dict[str, list[Path]], sheets: dict[str, manifest.Sheet], rec: manifest.Recorder
+) -> list[scans.Blurry]:
+    """The cards on the sheets whose image measures blurry (scans.sharpness): the front, and on the
+    duplex sheet the back too, which for an alter is the real card. Each printing and face once per
+    sheet, in sheet order."""
+    seen: set[tuple[str, ...]] = set()
+    found: list[scans.Blurry] = []
+    for key, sheet in sheets.items():
+        for f, c in zip(files.get(key, []), sheet.cards, strict=True):
+            split_back = f.stem.endswith("-back") and not f.exists()  # --split-faces: a back as a card
+            faces = [("back" if split_back else "front", manifest.view_target(f))]
+            if key == manifest.DUPLEX:
+                faces.append(("back", engine.DOUBLE_SIDED / f.name))
+            for face, path in faces:
+                own = c.image if face == "front" and c.image else ""  # a back is never the local image
+                ident = (key, face, c.set, c.cn, own or c.name)
+                if ident in seen or not path.is_file():
+                    continue
+                seen.add(ident)
+                try:
+                    score = scans.sharpness(path)
+                except (OSError, ValueError):  # not an image PIL reads; the PDF step would have said so
+                    continue
+                if score < scans.BLURRY_BELOW:
+                    status = rec.scan_of(c.set, c.cn) if c.set and not own else ""
+                    found.append(scans.Blurry(c.name, score, c.set, c.cn, own, face, key, status))
+    return found
+
+
 def print_summary(r: BuildResult, opts: BuildOptions) -> None:
     log("")
     log("=== DONE ===")
@@ -735,3 +775,5 @@ def print_summary(r: BuildResult, opts: BuildOptions) -> None:
         log(f"  Cut:      cd {os.path.relpath(r.out)} && mtg-proxy cut   (reads run.json)")
     if r.deferred:
         log(f"  Backlog:  {len(r.deferred)} card(s) deferred → {r.backlog}   (mtg-proxy backlog)")
+    if r.blurry:  # last, so it is the thing on screen when the build ends
+        scans.shout(scans.warning(r.blurry))

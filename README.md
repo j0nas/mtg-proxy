@@ -148,6 +148,19 @@ collector number on the deck line always wins, so `1 Drakuseth, Maw of Flames (S
 the Rathalos art without the flag. Prize printings such as the Legacy Championship duals carry the
 real name and stay in. With `--prefer_lang`, translated printings count as the card's own name.
 
+Blurry images: a few Scryfall images are small pictures enlarged to the 745 × 1040 every PNG has,
+and they print visibly blurry; on 2026-12-01 that was every 30th Anniversary Edition (30A) card.
+Neither the file size nor Scryfall's own `image_status` tells them apart (it calls many sharp images
+`lowres`), so the build measures each image on its sheets, fronts and backs, Scryfall's and your
+own: how much detail the sharpest part of the card loses when halved and enlarged again. Printed
+type is sharp in any real scan, whatever the art style, so a scan scores 10 or more and the 30A
+cards 3 to 5 (`scans.py` has the measurements). Below 8, the build ends with a red warning box naming
+the card, with up to three paper printings Scryfall has a high-res scan of to pin instead
+(`1 Tundra (SUM) 289`). `run.json` keeps the list under `blurry`, and `mtg-proxy print` and the
+wizard's print step show the box again for the sheet about to go in. A script that builds with
+mtg-proxy's engine from images it got itself measures them with `scans.sharpness` and records them
+the same way, as the Batman deck's `tools/make_duplex.py` does.
+
 `--trim`: the engine builds the 1.25 mm bleed by smearing each image's outer pixel row outward.
 On borderless printings that row is a dark rim, so the bleed shows as a band. `--trim "Card"`
 replaces the outer 0.3 mm with the ring just inside first; `:0.5` sets the width, `all` does

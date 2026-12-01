@@ -43,6 +43,9 @@ class RunInfo:
     # (foil, make --foil). Print sends it to that queue and cut takes its preset from it
     # (cutting.preset_for). None in run.json files from before 2026-11-15 (build.paper_for).
     paper: str | None = None
+    # The cards on the sheets whose image measures blurry (scans.Blurry.as_dict); ``print`` warns again
+    # before it sends their sheet. Empty in run.json files from before 2026-12-01.
+    blurry: list = field(default_factory=list)
 
     def write(self, out_dir: Path) -> Path:
         p = out_dir / SIDECAR_NAME

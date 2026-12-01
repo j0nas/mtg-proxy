@@ -46,6 +46,7 @@ class Printing:
     cn: str = ""
     token: bool = False
     image: str = ""  # printed from this local image (--images), not a Scryfall printing
+    scan: str = ""  # Scryfall's image_status, noted in the blurry warning (scans.py); "" for a local image
 
 
 @dataclass
@@ -118,11 +119,17 @@ class Recorder:
     def key(index: int | str, clean: str) -> str:
         return f"{index}:{clean}"
 
-    def record(self, index: int, clean: str, name: str, set_code: str, cn: str, image: str = "") -> None:
+    def record(
+        self, index: int, clean: str, name: str, set_code: str, cn: str, image: str = "", scan: str = ""
+    ) -> None:
         with self._lock:
             self.seen[self.key(index, clean)] = Printing(
-                name, str(set_code).lower(), str(cn), clean.endswith("_token"), image
+                name, str(set_code).lower(), str(cn), clean.endswith("_token"), image, scan
             )
+
+    def scan_of(self, set_code: str, cn: str) -> str:
+        """Scryfall's image_status of a printing fetched this run, "" when none was recorded."""
+        return next((p.scan for p in self.seen.values() if (p.set, p.cn) == (set_code, cn) and p.scan), "")
 
     def install(self, scryfall: ModuleType) -> None:
         current = scryfall.fetch_card_art
@@ -138,7 +145,14 @@ class Recorder:
                 b = sig.bind_partial(*args, **kwargs).arguments
                 card_json = b.get("card_json") or {}
                 name = b.get("card_name") or card_json.get("name") or b["clean_card_name"]
-                rec.record(b["index"], b["clean_card_name"], name, b["card_set"], b["card_collector_number"])
+                rec.record(
+                    b["index"],
+                    b["clean_card_name"],
+                    name,
+                    b["card_set"],
+                    b["card_collector_number"],
+                    scan=card_json.get("image_status") or "",
+                )
             except (KeyError, TypeError):
                 pass
             return real(*args, **kwargs)

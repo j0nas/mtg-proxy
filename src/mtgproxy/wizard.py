@@ -16,7 +16,7 @@ import typer
 from pypdf import PdfReader
 from questionary import Choice
 
-from . import build, cli, cutmenu, printing
+from . import build, cli, cutmenu, printing, scans
 from .paths import SIDECAR_NAME
 from .sidecar import RunInfo, runs_parent
 
@@ -141,6 +141,8 @@ def print_sheet(run: Path | None = None) -> None:
     queue = printing.QUEUES[paper]
     if pdf.name == info.duplex_pdf:
         typer.echo("This is the duplex sheet: print it with manual duplex, long-edge flip.")
+    if blurry := scans.for_pdf(pdf):
+        scans.shout(scans.warning(blurry))
     pages = len(PdfReader(pdf).pages)
     if _yes(f"Print {pdf.name} ({pages} page{'s' if pages != 1 else ''}) on the {paper} queue ('{queue}')?"):
         try:  # once, never retried (printing.print_pdf says why)

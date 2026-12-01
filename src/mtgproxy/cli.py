@@ -27,6 +27,7 @@ from . import (
     manifest,
     notes,
     printing,
+    scans,
     tell,
     trim,
 )
@@ -1186,6 +1187,8 @@ def print_cmd(
         bool, typer.Option("-n", "--dry-run", help="copy to the PC, show the print command, stop")
     ] = False,
 ) -> None:
+    if blurry := scans.for_pdf(pdf):
+        scans.shout(scans.warning(blurry))
     try:
         printing.print_pdf(pdf, paper, dry_run=dry_run, say=typer.echo)
     except printing.PrintError as e:

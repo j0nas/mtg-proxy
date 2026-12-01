@@ -37,6 +37,12 @@ records the code that built it and the marks it printed, and `cut-proxies` refus
 marks differ from its own layout's. A sheet cut without its run.json carries no such check, so the
 freshness check before every build and cut is the first line.
 
+**A source's label is a claim about the thing; check it against the thing before building on it.**
+Scryfall labels each image's quality, and a check built on that label flagged 12 backs of a sheet
+where 3 printed blurry (2026-12-01). Measuring the images themselves, and comparing with the printed
+cards the operator had in hand, found a test that agreed with the paper. Ask the operator what they
+see before a warning goes out on someone else's label.
+
 **A reading has more than one cause: report what was seen, and rule out the boring cause first.**
 "Blank paper above the square reads like ink" was reported as "the sheet lifts off the mat"; it was
 the square sitting 5.5 mm higher than the layout said, so the reading landed on the pouch's edge. A
@@ -75,6 +81,38 @@ sheet ("the top-right mark"). The debugger needs millimetres, sensor levels and 
 ("upright leg", "TB63"). One string serving both served the operator badly. Put the plain sentence
 on the terminal and the numbers in the session log beside it (`detail`), and keep both when writing
 a new stop.
+
+## 2026-12-01: the 30th Anniversary duals printed blurry
+
+Jonas cut the Batman deck's real-backs duplex sheet, and the backs of Tundra, Underground Sea and
+Scrubland (30A 280, 281, 277) came out blurry. Nothing in the build had said a word. The first check
+was of the image files, expecting the blurry ones to be smaller: every cached back was 745 × 1040,
+sharp or not, because Scryfall enlarges a small image to its PNG size. The card JSON called all
+three `image_status: lowres`.
+
+The first fix warned on every printing Scryfall doesn't call `highres_scan`. On the deck's 99 backs it
+flagged 12: the three duals, the five Special Guests fetch lands (SPG 111-118), LTC 358 and 361, and
+LTR 409 and 421. Jonas held up the printed SPG Arid Mesa: it looked fine. Scryfall's `lowres` covers
+any image that isn't from its own scanner, many of them sharp, so the label was the wrong input.
+
+A measure of fine detail in the art box (FFT energy above half the Nyquist frequency) put the 30A
+duals far below everything else, but its softest high-res scan, a comic-style Anguished Unmaking
+(SOC 293), sat closer to them than to the median: art style moved the score. What held was measuring
+the sharpest part of the whole card, which is always type, and type is sharp in any real scan: per
+48-pixel tile, what halving the image and enlarging it again loses, at the 98th percentile tile. Over
+218 backs, 991 cached Scryfall images and 253 of the deck's own renders, the 30A cards scored 2.9 to
+4.7, a phone photo of a foil Rogue's Passage (SLD 7112, since replaced on Scryfall by a scan) 6.5,
+and everything else 10.0 or more. The line is at 8.
+
+What changed: `scans.py` measures every image on a build's sheets, fronts and backs, Scryfall's and
+`--images`. The build names the blurry ones in run.json (`blurry`), with Scryfall's label as a note
+and up to three printings it has a high-res scan of to pin instead, and ends with a framed warning;
+`print` and the wizard's print step repeat it for the sheet they send. The Batman deck's
+`make_duplex.py` builds from images it got itself, so it measures them with `scans.sharpness` and
+records them the same way, and its `./deck build` now shows a framed warning in full and again when
+the build ends, where before it kept only the last six lines of each step. Untested on paper: a card
+scoring just above 8. The nearest measured, a digital Tropical Island render at 10.0 and the 2023
+Asia Legacy Championship Volcanic Island at 10.5, look sharp on screen.
 
 ## 2026-11-29: the cut's output was written for the log, and the operator stopped reading it
 
