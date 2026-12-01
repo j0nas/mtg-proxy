@@ -270,8 +270,8 @@ out right, and the cause isn't known.
 Lay a foil sheet with its top edge on the grid's top line and its corner about 2.5 mm right of the
 grid's corner, where the run expects it (`cutting.FOIL_AT`). On the corner itself the 3x3's left
 marks put the blank paper read beside them at the edge of the sensor's reach, and depending on how
-the mat goes in, the run stops before cutting ("the sensor can't reach … Put the paper further
-right"). The pouch keeps laminated sheets clear of this. A mat unloaded while a proof cut waits
+the mat goes in, the run stops before cutting ("The sheet lies too far left for the sensor to reach
+its left marks"). The pouch keeps laminated sheets clear of this. A mat unloaded while a proof cut waits
 (to peel the square) stops the run there: the sheet no longer lies where its marks were read, and a
 rerun registers it again.
 
@@ -359,7 +359,15 @@ mtg-proxy cut --diagnose     # before any scan: where each mark sits and how it 
 mtg-proxy cut --proof        # traces a printed proof target after the scan; y cuts, r rescans, q stops
 mtg-proxy cut --paper-at 3   # expect the paper's corner 3 mm right of and below the grid's (see Placement)
 mtg-proxy cut --svg job.svg --reg-inset 5   # any SVG with its page size in mm, its marks 5 mm in
+mtg-proxy cut --verbose      # also the readings, positions and settings behind each line
 ```
+
+The terminal shows a line naming the job (deck, sheet number, preset, passes), a line per step,
+warnings marked `!`, and when a sheet stops, what happened, whether anything was cut, what to do,
+and the session log's path. The numbers behind each line (mark positions, sensor levels, blade
+settings, offsets) go to the session log with it; `--verbose` prints them too, dimmed under the
+line they belong to. A stop's message is plain words; its readings are the `detail` beside it, in
+the log's `error` event.
 
 Settings, AutoBlade only (the Kraft blade can't turn the 3 mm corners):
 
@@ -389,9 +397,9 @@ scored job's last line says so.
 
 Each closed path is cut `--passes` times in a row by default, as continuous laps with no lift, so
 the laps lie on top of each other. `--pass-by-pass` cuts every path once, then every path again,
-`--passes` times over, with "pass 1 of 3 done" after each whole pass. It is for re-cutting a sheet
-that already has grooves, where one or two passes may be enough. The next pass starts as soon as
-one ends, so press the Cameo's pause button at that line: it stops early in the next pass, the
+`--passes` times over, with "Cutting, pass 2 of 3" as each whole pass starts. It is for re-cutting a
+sheet that already has grooves, where one or two passes may be enough. The next pass starts as soon
+as one ends, so press the Cameo's pause button at that line: it stops early in that pass, the
 driver waits for as long as it stays paused, and pressing pause again carries on. Inside-first
 order holds within each pass, so a part whose outline goes through in an early pass is loose for
 the later passes of the slits and holes inside it.
@@ -487,20 +495,22 @@ edge, paper lifting off the mat) for one reading instead of the measure's eleven
 A landscape sheet (the deck box) comes out of the printer portrait with its square top-right,
 and goes on the mat landscape with the square top-left. When the square is found nowhere on a
 landscape sheet, the head reads once more where the square lies on a sheet loaded as printed, and
-ink there stops the run with "the sheet lies portrait, as it leaves the printer: turn it a quarter
-anticlockwise so the square is top-left, reload and rerun".
+ink there stops the run with "The sheet lies portrait, as it comes out of the printer. Turn it a
+quarter turn anticlockwise so the square is top-left, reload and try again."
 
 Then it reads blank paper beside each mark, where the square says the sheet lies: 3 mm above the
 square, inside each L's elbow 3 mm from its corner, and the middle of the top margin for comparison.
 On glossy film the sensor reads the light the film mirrors back, so it sees the film's angle: where
 the sheet lifts off the mat, blank paper reads 255 like black ink, the scan misreads or finds
 nothing, and an ink reading there proves nothing. When paper beside a mark reads like ink, the run
-stops before scanning and names the corner: "the sheet lifts off the mat at its top-right corner
-(blank paper inside the top-right L reads 255, like ink; mid-top: 171). Press it down onto the mat,
-the mat on a table; if it won't stay down, retack the mat or use its other side." One such sheet
+stops before scanning and names the corner: "The sheet lifts off the mat at its top-right corner.
+Nothing was cut. Press it down onto the mat, with the mat on a table; if it won't stay down, re-tack
+the mat or use its other side", with the readings in the log ("blank paper inside the top-right L
+reads 255, like ink; mid-top: 171"). One such sheet
 had been stuck down on a mat lying on a chair cushion: the waves were too slight to see, and
-re-laying it on a table fixed it. Paper above 220 there is only a warning: the scan may misread,
-and the check after it catches a misread. Sheets that registered read 95-223 beside their marks.
+re-laying it on a table fixed it. Paper above 220 there is only a warning ("The paper by the
+top-right mark reads dark: the sheet may lift there, and the mark may misread"), and the check after
+the scan catches a misread. Sheets that registered read 95-223 beside their marks.
 Each reading stores a light level in the machine's slot 4, which the scan never uses (it checks
 that first, and gives the scan its own light back afterwards: TB63 leaves the light where its ramp
 stopped, and TB123 starts with the light as it finds it).

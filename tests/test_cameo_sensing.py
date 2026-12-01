@@ -194,33 +194,39 @@ def _flat(tl=180, tr=180, bl=180, mid=171):
     return sensing.Flatness(tuple(zip(sensing.quiet(FRAME), (tl, tr, bl), strict=True)), mid)
 
 
-PRESS = (
-    "Press {it} down onto the mat, the mat on a table; if it won't stay down, retack the mat or use its "
-    "other side. Reload and rerun: nothing was cut"
-)
+def _press(it):
+    return (
+        f"Press {it} down onto the mat, with the mat on a table; if it won't stay down, re-tack the mat or "
+        "use its other side. Reload and try again."
+    )
 
 
 def test_blank_paper_that_reads_like_ink_names_the_corner_that_lifts():
-    assert _flat(tr=255).stop() == (
-        "the sheet lifts off the mat at its top-right corner (blank paper inside the top-right L reads 255, "
-        "like ink; mid-top: 171). " + PRESS.format(it="it")
+    stop = _flat(tr=255).stop()
+    assert str(stop) == (
+        "The sheet lifts off the mat at its top-right corner. Nothing was cut.\n" + _press("it")
     )
-    assert _flat(tl=248, tr=255).stop() == (
-        "the sheet lifts off the mat at its top-left and top-right corners (blank paper 3 mm above the "
-        "square reads 248 and inside the top-right L 255, like ink; mid-top: 171). " + PRESS.format(it="them")
+    assert stop.detail == "blank paper inside the top-right L reads 255, like ink; mid-top: 171"
+    stop = _flat(tl=248, tr=255).stop()
+    assert str(stop) == (
+        "The sheet lifts off the mat at its top-left and top-right corners. Nothing was cut.\n"
+        + _press("them")
+    )
+    assert stop.detail == (
+        "blank paper 3 mm above the square reads 248 and inside the top-right L 255, like ink; mid-top: 171"
     )
     assert _flat().stop() is None and _flat(tl=235).stop() is None  # 235 is still paper (UNREADABLE)
-    assert "3 mm above the square reads 238, like ink" in _flat(tl=238).stop()  # 2026-11-01's 238
-    assert "blank paper inside the bottom-left L reads nothing" in _flat(bl=None).stop()
+    assert "3 mm above the square reads 238, like ink" in _flat(tl=238).stop().detail  # 2026-11-01's 238
+    assert "blank paper inside the bottom-left L reads nothing" in _flat(bl=None).stop().detail
 
 
 def test_paper_that_only_just_reads_as_paper_is_a_warning_not_a_stop():
     f = _flat(bl=232)
     assert f.stop() is None
     (note,) = f.notes()
-    assert (
-        note == "low contrast inside the bottom-left L (blank paper: 232, mid-top: 171): the scan may misread"
-    )
+    assert note == "low contrast inside the bottom-left L (blank paper: 232, mid-top: 171)"
+    ((msg, detail),) = f.warnings()
+    assert msg.startswith("The paper by the bottom-left mark reads dark") and detail == note
     assert _flat(tl=210, tr=220, bl=150).notes() == []  # what sheets that registered read
 
 
@@ -233,7 +239,9 @@ def test_ink_on_a_mark_counts_only_where_the_paper_beside_it_read_as_paper():
 
 def test_diagnose_says_what_a_cut_would_stop_or_warn_with():
     lines = sensing.verdict([], FRAME, _flat(tr=255, bl=232))
-    assert lines[0] == "a cut stops here: " + _flat(tr=255).stop()
+    stop = _flat(tr=255).stop()
+    assert lines[0] == f"a cut stops here: {str(stop).splitlines()[0]} ({stop.detail})"
+    assert "top-right corner" in lines[0] and "reads 255, like ink" in lines[0]
     assert any(line.startswith("low contrast inside the bottom-left L (blank paper: 232") for line in lines)
     assert lines[-1] == (
         "blank paper beside the marks: 3 mm above the square 180, inside the top-right L 255, "

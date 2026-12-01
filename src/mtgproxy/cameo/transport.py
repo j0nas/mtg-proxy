@@ -65,7 +65,7 @@ class _Replies:
                     del self.buf[: i + 1]
                     return out
                 if self.dead:
-                    raise TransportError(self.dead)
+                    raise TransportError(f"Lost the connection to the Cameo ({self.dead}).")
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return None
@@ -107,7 +107,7 @@ class BleTransport:
             return fut.result(timeout)
         except TimeoutError as e:
             fut.cancel()
-            raise TransportError("Bluetooth LE operation timed out") from e
+            raise TransportError("The Cameo stopped answering over Bluetooth (timed out).") from e
 
     @staticmethod
     def discover(timeout: float = 8.0) -> list[tuple[str, str]]:
@@ -146,11 +146,14 @@ class BleTransport:
             dev = await BleakScanner.find_device_by_filter(match, timeout=timeout)
         except BleakBluetoothNotAvailableError as e:  # 2026-11-15: a traceback, with the Mac's Bluetooth off
             raise TransportError(
-                f"this computer's Bluetooth is unavailable ({e}): switch it on (on a Mac, `blueutil -p 1`) "
-                "or cut over the cable with --usb"
+                f"This computer's Bluetooth is unavailable ({e}).\nSwitch it on (on a Mac, `blueutil -p 1`) "
+                "or cut over the cable with --usb."
             ) from e
         if dev is None:
-            raise TransportError(f"no Bluetooth LE device named like {name!r} (is the Cameo on and free?)")
+            raise TransportError(
+                f"Can't find the Cameo over Bluetooth (no device named like {name!r}).\n"
+                "Check it's switched on and not connected to anything else, such as Silhouette Studio."
+            )
         self.log("ble_found", name=dev.name, address=dev.address)
         client = BleakClient(dev, disconnected_callback=lambda _c: self.replies.kill("Cameo disconnected"))
         await client.connect()
@@ -218,7 +221,9 @@ class UsbTransport:
                 break
         if self.handle is None:
             self.ctx.close()
-            raise TransportError("no Cameo 5 Alpha on USB (is the cable plugged in and the machine on?)")
+            raise TransportError(
+                "Can't find the Cameo on USB.\nCheck the cable is plugged in and the Cameo is switched on."
+            )
         self.handle.claimInterface(0)
         self.name = "usb"
         self.stop = threading.Event()

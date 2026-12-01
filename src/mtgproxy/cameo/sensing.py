@@ -30,7 +30,7 @@ import math
 from dataclasses import dataclass, replace
 
 from .proof import L_MARKS, SQUARE
-from .session import Frame
+from .session import CutError, Frame
 
 SQUARE_STEP = 0.5  # mm between readings across the 5 mm square
 SQUARE_REACH = 2.5  # mm read past each of its edges
@@ -438,14 +438,20 @@ def corners(names: list[str]) -> str:
     return f"{' and '.join(names)} corner{'s' if len(names) > 1 else ''}"
 
 
-def press_down(names: list[str], why: str) -> str:
+def mark_name(mark: str) -> str:
+    """A mark as the operator sees it on the sheet: 'the top-left square', 'the top-right mark'."""
+    return "the top-left square" if mark == "top-left" else f"the {mark} mark"
+
+
+def press_down(names: list[str], why: str) -> CutError:
     """The stop for a sheet that lifts off the mat at the corners ``names``, ``why`` the readings
     that say so. A rescan can't help: on 2026-10-26 and 10-28 every rescan read darker."""
     it = "it" if len(names) == 1 else "them"
-    return (
-        f"the sheet lifts off the mat at its {corners(names)} ({why}). Press {it} down onto the mat, "
-        "the mat on a table; if it won't stay down, retack the mat or use its other side. Reload and "
-        "rerun: nothing was cut"
+    return CutError(
+        f"The sheet lifts off the mat at its {corners(names)}. Nothing was cut.\n"
+        f"Press {it} down onto the mat, with the mat on a table; if it won't stay down, re-tack the mat "
+        "or use its other side. Reload and try again.",
+        why,
     )
 
 
@@ -480,15 +486,16 @@ class Flatness:
     def _mid(self) -> str:
         return f"mid-top: {'no reading' if self.reference is None else self.reference}"
 
-    def stop(self) -> str | None:
+    def stop(self) -> CutError | None:
         """Why the scan can't be trusted, when blank paper beside a mark doesn't read as paper: the
         sheet lifts off the mat at that mark's corner (``press_down``)."""
         dark = [(c, level) for c, level in self.readings if self._lifted(level)]
         if not dark:
             if self.scale is not TB63 and self.reference is not None and not self.scale.blank(self.reference):
-                return (
-                    f"the paper in the middle of the top margin reads {self.reference}, too dark to tell "
-                    "from ink: check the sheet lies flat and the light is clear, reload and rerun: nothing was cut"
+                return CutError(
+                    "Blank paper on the sheet reads too dark to tell from ink. Nothing was cut.\n"
+                    "Check the sheet lies flat and nothing shades it, reload and try again.",
+                    f"the paper in the middle of the top margin reads {self.reference}",
                 )
             return None
         (c0, l0), *rest = [(c.what, "nothing" if level is None else str(level)) for c, level in dark]
@@ -497,8 +504,16 @@ class Flatness:
 
     def notes(self) -> list[str]:
         """Blank paper beside a mark that reads paper, but only just: the scan may misread there."""
+        return [detail for _, detail in self.warnings()]
+
+    def warnings(self) -> list[tuple[str, str]]:
+        """``notes`` for the operator: what to tell them, and the reading behind it. Paper reads
+        darker the nearer it lies to the sensor, so a sheet lifting at that corner is the likely cause."""
         return [
-            f"low contrast {c.what} (blank paper: {level}, {self._mid()}): the scan may misread"
+            (
+                f"The paper by {mark_name(c.mark)} reads dark: the sheet may lift there, and the mark may misread",
+                f"low contrast {c.what} (blank paper: {level}, {self._mid()})",
+            )
             for c, level in self.readings
             if self.scale.low_contrast(level, self.reference)
         ]
@@ -610,7 +625,8 @@ def verdict(seen: list[Seen], frame: Frame, flat: Flatness | None = None) -> lis
     out = []
     if flat is not None:
         stop = flat.stop()
-        out += [*([f"a cut stops here: {stop}"] if stop else []), *flat.notes()]
+        why = "" if stop is None or not stop.detail else f" ({stop.detail})"
+        out += [*([f"a cut stops here: {str(stop).split(chr(10))[0]}{why}"] if stop else []), *flat.notes()]
 
     def shift(mark: str, what: str) -> float | None:
         s = by.get((mark, what))

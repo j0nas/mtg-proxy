@@ -13,12 +13,18 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import freshness, layout
+from . import freshness, layout, tell
 from .paths import CUT_OFFSET_FILE, ROOT
 
 
 class CutError(Exception):
-    pass
+    """A cut that stopped. The message is the operator's (``tell.failed``: what happened, then what to
+    do); ``detail`` the readings behind it and ``log`` the session log that holds them."""
+
+    def __init__(self, msg: str, detail: str | None = None, log: Path | None = None):
+        super().__init__(msg)
+        self.detail = detail
+        self.log = log
 
 
 @dataclass(frozen=True)
@@ -134,6 +140,7 @@ class CutOptions:
     score_speed: int | None = None  # None = the cut's speed
     score_depth: int = SCORE_DEPTH
     pass_by_pass: bool = False  # every path once, then every path again, `passes` times
+    sheet: int = 1  # which sheet of the batch this is, for the operator
 
 
 def scan_starts(o: CutOptions, frame) -> tuple[list[tuple[float, float]], str]:
@@ -336,77 +343,75 @@ def run_cut(o: CutOptions) -> int:
     except (ValueError, session.CutError) as e:
         raise CutError(str(e)) from e
     starts, origin = scan_starts(o, frame)
-    what = f"{geom.cards} cards (3x3)" if o.svg is None else svg.name
     via = "nothing (dry run)" if o.dry_run else o.connection
-    print(
-        f"cut-proxies: {name} — {what}, 3-mark registration "
-        f"(marks inset {frame.inset:g} mm"
+    top, left = starts[0]
+    more = f"; a miss tries {len(starts) - 1} more around it" if len(starts) > 1 else ""
+    follows = ", moved to where the sensor finds the square" if o.check and not o.dry_run else ""
+    settings = [
+        f"{name}: {geom.cards} cards (3x3)" if o.svg is None else f"{name}: {svg.name}",
+        "3-mark registration (marks inset "
+        + f"{frame.inset:g} mm"
         + ("" if frame.inset_y is None else f", {frame.inset_y:g} mm top and bottom")
-        + f", {frame.width:g} x {frame.height:g} mm apart, "
-        f"{frame.length:g} x {frame.thickness:g} mm)"
-    )
-    print(
-        f"cut-proxies: force {o.force} · speed {o.speed} · depth {o.depth} · passes {o.passes}"
+        + f", {frame.width:g} x {frame.height:g} mm apart, {frame.length:g} x {frame.thickness:g} mm)",
+        f"force {o.force} · speed {o.speed} · depth {o.depth} · passes {o.passes}"
         + (", pass by pass" if o.pass_by_pass else "")
-        + f" · offset x={bias[0]:g}mm y={bias[1]:g}mm · via {via}"
-    )
+        + f" · offset x={bias[0]:g}mm y={bias[1]:g}mm · via {via}",
+    ]
     if job.scores:
         b = job.score_blade
-        print(
-            f"cut-proxies: {len(job.scores)} scored line(s) first: force {b.force} · speed {b.speed} · "
-            f"depth {b.depth} · one pass"
+        settings.append(
+            f"{len(job.scores)} scored line(s) first: force {b.force} · speed {b.speed} · depth {b.depth} · one pass"
         )
-    elif not o.scores:
+    settings.append(f"scan starts at ({top:g}, {left:g}) mm, {origin}{follows}{more}")
+    # One log per run: a batch of sheets used to overwrite it, losing the runs before a bad one.
+    log_path = o.out_dir / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}.session.jsonl"
+    log = session.SessionLog(log_path, echo=tell.line)
+    log("versions", **freshness.versions())  # what cut this sheet, for when a cut goes wrong
+    head = headline(o, name, f"{geom.cards} cards" if o.svg is None else svg.name, bool(job.scores))
+    log("job", headline=head, settings=settings)
+    tell.headline(head, "\n".join(settings))
+    if not o.scores:
         from .cameo import geometry
 
         uncut = len(geometry.load_kinds(svg)[1])
         if uncut:
-            print(f"cut-proxies: {uncut} scored line(s) left uncut (--no-scores)")
+            tell.line(f"{uncut} fold line(s) left unscored (--no-scores)")
     proof_blade = proof_blade_of(o)
     if o.proof and targets:
         b, first = proof_blade, targets[0]
-        print(
-            f"cut-proxies: proof: {len(targets)} target(s) left on the sheet, {first.size:g} mm, the first "
-            f"at {first.x:g}, {first.y:g} mm; each cut one pass at force {b.force} · speed {b.speed} · "
-            f"depth {b.depth}"
+        tell.line(
+            f"A proof cut comes first, on target {first.number}",
+            detail=f"proof: {len(targets)} target(s) left on the sheet, {first.size:g} mm, the first at "
+            f"{first.x:g}, {first.y:g} mm; each cut one pass at force {b.force} · speed {b.speed} · depth {b.depth}",
         )
-    top, left = starts[0]
-    more = f"; a miss tries {len(starts) - 1} more around it" if len(starts) > 1 else ""
-    follows = ", moved to where the sensor finds the square" if o.check and not o.dry_run else ""
-    print(f"cut-proxies: scan starts at ({top:g}, {left:g}) mm, {origin}{follows}{more}")
-    # One log per run: a batch of sheets used to overwrite it, losing the runs before a bad one.
-    log_path = o.out_dir / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}.session.jsonl"
-    log = session.SessionLog(log_path, echo=lambda m: print(f"cut-proxies: {m}"))
-    log("versions", **freshness.versions())  # what cut this sheet, for when a cut goes wrong
+    if o.dry_run and not (o.probe or o.sense or o.diagnose):
+        tell.line(
+            "Dry run: no machine, so nothing reads the marks; the transcript is the Cameo's own scan",
+            detail="the mark check and the sensor's registration need the machine's sensor",
+        )
+    start_from = o.proof_from
     try:
         t = driver.open_transport(o.connection, o.ble_name, log, o.dry_run)
         if o.probe:
             report = driver.probe(frame, t, log, starts)
             print(probe_table(report["replies"]))
-            print(f"cut-proxies: probe done; log {log_path}")
+            tell.done("Probe done", f"log {log_path}")
             return 0
         if o.diagnose:
             seen, flat = driver.diagnose(frame, t, log)
             print(diagnose_report(seen, frame, flat))
-            print(f"cut-proxies: diagnose done; log {log_path}")
+            tell.done("Diagnose done", f"log {log_path}")
             return 0
         if o.sense:
             from .cameo import sensing
 
             report = driver.sense(frame, t, log, starts, sensing.profiles(frame))
             print(sense_table(report["readings"]))
-            print(f"cut-proxies: sensing done; log {log_path}")
+            tell.done("Sensing done", f"log {log_path}")
             return 0
         confirm = None
         if o.proof:
             confirm = dry_confirm if o.dry_run else ask_operator
-        if o.check and o.dry_run:
-            print("cut-proxies: dry run: the mark check is skipped (it needs the machine's sensor)")
-        if o.register == "sensor" and o.dry_run:
-            print(
-                "cut-proxies: dry run: the sensor's registration is skipped too; the transcript is the scan's"
-            )
-        start_from = o.proof_from
 
         def cut_target(target) -> None:  # a retry on this sheet takes the next one
             o.proof_from = target.number
@@ -424,20 +429,37 @@ def run_cut(o: CutOptions) -> int:
         )
     except (session.CutError, TransportError) as e:
         note = "" if o.proof_from == start_from else proof_note(o)
-        raise CutError(f"{e}\ncut-proxies: session log: {log_path}{note}") from e
+        detail = getattr(e, "detail", None)
+        log("error", msg=str(e), **({"detail": detail} if detail else {}))
+        raise CutError(f"{e}{note}", detail, log_path) from e
     finally:
         log.close()
     x0, y0, x1, y1 = result.extent
-    print(f"cut-proxies: cut spans x {x0:.2f}..{x1:.2f}, y {y0:.2f}..{y1:.2f} mm from the top-left mark")
+    spans = f"cut spans x {x0:.2f}..{x1:.2f}, y {y0:.2f}..{y1:.2f} mm from the top-left mark"
     if o.dry_run:
         transcript = o.out_dir / f"{name}.cmds"
         transcript.write_bytes(bytes(t.sent))
-        print(f"cut-proxies: dry run OK — transcript {transcript}, session log {log_path}")
+        tell.done("Dry run OK", f"{spans}\ntranscript {transcript}\nsession log {log_path}")
         return 0
-    print(f"cut-proxies: done — {what} cut.")
+    tell.done(f"Sheet {o.sheet} cut", spans)
     if job.scores:
-        print("cut-proxies: its folds are scored: another pass wants --no-scores, or they are scored again.")
+        tell.line("Its folds are scored: another pass by hand wants --no-scores, or they are scored again")
     return 0
+
+
+def headline(o: CutOptions, name: str, what: str, scored: bool) -> str:
+    """The job in a line: 'Cutting bun-ball, sheet 2: 9 cards, laminate blade, 3 passes'."""
+    if o.probe or o.sense or o.diagnose:
+        mode = "Probing" if o.probe else "Sensing" if o.sense else "Diagnosing"
+        return f"{mode} {name}: the marks are read, nothing is cut"
+    preset = next(
+        (n for n, p in PRESETS.items() if (p.force, p.speed, p.depth) == (o.force, o.speed, o.depth)), None
+    )
+    blade = f"{preset} blade" if preset else f"blade at force {o.force}, speed {o.speed}, depth {o.depth}"
+    passes = "1 pass" if o.passes == 1 else f"{o.passes} passes"
+    extra = (", pass by pass" if o.pass_by_pass else "") + (", folds scored first" if scored else "")
+    job = f"{name}: {what}" if o.dry_run else f"{name}, sheet {o.sheet}: {what}"
+    return f"{'Dry run of' if o.dry_run else 'Cutting'} {job}, {blade}, {passes}{extra}"
 
 
 def proof_blade_of(o: CutOptions):
@@ -451,7 +473,7 @@ def proof_note(o: CutOptions) -> str:
     """How far this sheet's proof targets are cut, for a rerun on it."""
     n = o.proof_from
     which = "proof target 1 on this sheet is" if n == 1 else f"proof targets 1-{n} on this sheet are"
-    return f"\ncut-proxies: {which} cut: a rerun on it takes --proof-from {n}"
+    return f"\nNote: {which} cut, so a rerun on it by hand takes --proof-from {n}."
 
 
 def wait_for_next_sheet(o: CutOptions, interrupted) -> bool:
@@ -468,11 +490,11 @@ def wait_for_next_sheet(o: CutOptions, interrupted) -> bool:
         finally:
             t.close()
     except TransportError as e:
-        raise CutError(f"can't watch the mat ({e})") from e
+        raise CutError("Can't watch the mat for the next sheet", str(e)) from e
 
 
 PROOF_HELP = """\
-cut-proxies: the proof cut is down: the blade has traced the edge of the small black square named
+The proof cut is down: the blade has traced the edge of the small black square named
 above, one of the proof targets printed with the marks, and unless --no-proof-cross (the foil
 preset's default) crossed it with an X corner to corner. Lift the lid and look at it (tilt it
 toward a light: an X shows as light lines across the black). Registered right, the cut runs along
@@ -490,16 +512,16 @@ def ask_operator(round_: int, rescan: bool) -> str:
     if round_ == 0:
         print(PROOF_HELP)
     else:
-        print(f"cut-proxies: round {round_ + 1}'s cut went on the next square: look at that one.")
+        print(f"Round {round_ + 1}'s proof cut went on the next square: look at that one.")
     choices = "y/r/q" if rescan else "y/q"
     while True:
-        a = input(f"cut-proxies: the cut on the square's edge all round? [{choices}] ").strip().lower()[:1]
+        a = input(f"The cut on the square's edge all round? [{choices}] ").strip().lower()[:1]
         if a in ("y", "q") or (rescan and a == "r"):
             return a
 
 
 def dry_confirm(round_: int, rescan: bool) -> str:
-    print("cut-proxies: dry run: the proof cut answered y")
+    tell.line("Dry run: the proof cut answered y")
     return "y"
 
 
@@ -529,7 +551,7 @@ def diagnose_report(seen, frame, flat=None) -> str:
     from .cameo import sensing
 
     at = "" if frame.paper_at == (0, 0) else f", the paper's corner {frame.placed()}"
-    rows = [f"cut-proxies: before any scan, in the loaded mat's frame (page mm{at}):"]
+    rows = [f"Before any scan, in the loaded mat's frame (page mm{at}):"]
     rows += [f"  {line}" for line in sensing.verdict(seen, frame, flat)]
     for s in seen:
         where = "no clear mark" if s.shift is None else f"{s.shift:+.2f} mm"

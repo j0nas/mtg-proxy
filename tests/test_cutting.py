@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import needs_engine
-from mtgproxy import cli, cutting, layout
+from mtgproxy import cli, cutting, layout, tell
 
 
 def geometry():
@@ -63,7 +63,7 @@ def test_the_default_start_follows_the_paper_and_a_given_one_stays_as_given(tmp_
 
 
 def test_the_diagnose_report_says_where_the_paper_lies_when_its_off_the_grids_corner():
-    head = "cut-proxies: before any scan, in the loaded mat's frame (page mm"
+    head = "Before any scan, in the loaded mat's frame (page mm"
     assert cutting.diagnose_report([], frame()).splitlines()[0] == head + "):"
     laid = replace(frame(), paper_at=(3.0, 2.0))
     assert cutting.diagnose_report([], laid).splitlines()[0] == (
@@ -254,7 +254,8 @@ def test_a_stop_at_the_proof_cut_says_how_far_the_targets_are_cut_and_a_retry_ta
     monkeypatch.setattr(cutting, "dry_confirm", lambda round_, rescan: "q")
     o = cutting.CutOptions(proof=True, dry_run=True, out_dir=tmp_path)
     with pytest.raises(
-        cutting.CutError, match="proof target 1 on this sheet is cut: a rerun on it takes --proof-from 1"
+        cutting.CutError,
+        match="proof target 1 on this sheet is cut, so a rerun on it by hand takes --proof-from 1",
     ):
         cutting.run_cut(o)
     assert o.proof_from == 1
@@ -355,14 +356,15 @@ def test_the_menu_names_a_run(tmp_path):
 
 
 @needs_engine
-def test_a_3x3_dry_run_scans_its_own_frame(tmp_path, capsys):
+def test_a_3x3_dry_run_scans_its_own_frame(tmp_path, capsys, monkeypatch):
     """The whole job against the stand-in: the frame, leg length and SVG are the 3x3 layout's."""
+    monkeypatch.setattr(tell, "verbose", True)
     o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, label="t")
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
+    assert "t: 9 cards (3x3)\n" in out
     assert (
-        "t — 9 cards (3x3), 3-mark registration (marks inset 3.5 mm, 9 mm top and bottom, 203 x 279 mm apart, 6 x 1 mm)"
-        in out
+        "3-mark registration (marks inset 3.5 mm, 9 mm top and bottom, 203 x 279 mm apart, 6 x 1 mm)\n" in out
     )
     assert "scan starts at (11, 1) mm, 2 mm into the square" in out
     sent = (tmp_path / "t.cmds").read_bytes().decode().split("\x03")
@@ -373,7 +375,10 @@ def test_a_3x3_dry_run_scans_its_own_frame(tmp_path, capsys):
 
 
 @needs_engine
-def test_a_dry_run_moves_the_scan_start_with_the_paper_and_never_says_where_the_paper_lies(tmp_path, capsys):
+def test_a_dry_run_moves_the_scan_start_with_the_paper_and_never_says_where_the_paper_lies(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr(tell, "verbose", True)
     """The deck box's sheet: landscape A4 from the SVG's own size, its 9.4 mm marks 5 mm in."""
     svg = tmp_path / "box.svg"
     svg.write_text(BOX_SVG)
@@ -504,7 +509,9 @@ def test_next_sheet_repeats_the_job_and_one_more_pass_cuts_once(monkeypatch, tmp
     asked = menu(monkeypatch, "next", "pass", "next", "done")
     jobs, _ = cut_jobs(monkeypatch, "--preset", "laminate")  # any flag skips the first menu
     assert [m for m, _ in asked] == [f"Sheet {n} done:" for n in (1, 2, 2, 3)]
-    assert jobs[0] == jobs[1] == jobs[3] and (jobs[0].passes, jobs[0].proof) == (3, False)
+    assert [j.sheet for j in jobs] == [1, 2, 2, 3]
+    same = [replace(j, sheet=1) for j in jobs]
+    assert same[0] == same[1] == same[3] and (jobs[0].passes, jobs[0].proof) == (3, False)
     assert (jobs[2].passes, jobs[2].proof, jobs[2].force) == (1, False, 20)
     assert jobs[0].scores and not jobs[2].scores  # the extra pass leaves the scored folds alone
 
@@ -605,12 +612,12 @@ def test_a_failed_job_can_be_retried(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     assert "registration marks not found" in result.output
     assert [m.split(".")[0].rstrip(":") for m, _ in asked] == [
-        "Sheet 1 failed",
+        "Sheet 1 stopped",
         "Sheet 1 done",
         "Sheet 2 done",
     ]
     assert jobs[0] == jobs[1] and jobs[1].proof  # the retry proofs again: no sheet has passed yet
-    assert replace(jobs[2], proof=True) == jobs[0]
+    assert replace(jobs[2], proof=True, sheet=1) == jobs[0]
 
 
 def test_done_after_a_failure_exits_with_an_error(monkeypatch, tmp_path):
@@ -625,7 +632,7 @@ def test_from_a_script_a_failure_just_fails(monkeypatch, tmp_path):
     jobs = failing_then_cutting(monkeypatch, fails=1)
     result = CliRunner().invoke(cli.app, ["cut"])
     assert result.exit_code == 1 and len(jobs) == 1
-    assert "error: registration marks not found" in result.output
+    assert "✗ registration marks not found" in result.output
 
 
 BOX_SVG = (
@@ -638,20 +645,21 @@ BOX_SVG = (
 
 
 @needs_engine
-def test_a_dry_run_with_scored_folds_says_how_they_are_cut(tmp_path, capsys):
+def test_a_dry_run_with_scored_folds_says_how_they_are_cut(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(tell, "verbose", True)
     svg = tmp_path / "box.svg"
     svg.write_text(BOX_SVG)
     o = cutting.CutOptions(reg_inset=5, svg=svg, dry_run=True, out_dir=tmp_path, force=33, speed=4, depth=6)
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
-    assert "cut-proxies: 2 scored line(s) first: force 15 · speed 4 · depth 3 · one pass\n" in out
-    assert "scored 2 line(s) at force 15, speed 4, depth 3; cutting now" in out
+    assert "2 scored line(s) first: force 15 · speed 4 · depth 3 · one pass\n" in out
+    assert "Scored 2 fold line(s)\n" in out and "force 15, speed 4, depth 3\n" in out
     sent = (tmp_path / "box.cmds").read_bytes().decode().split("\x03")
     assert sent.count("TF3,1") == 1 and sent.count("TF6,1") == 2
     assert cutting.run_cut(replace(o, scores=False, passes=1)) == 0
     out = capsys.readouterr().out
     assert (
-        "2 scored line(s) left uncut (--no-scores)" in out
+        "2 fold line(s) left unscored (--no-scores)" in out
         and "TF3,1" not in (tmp_path / "box.cmds").read_text()
     )
     with pytest.raises(cutting.CutError, match="no lighter than the cut's"):
@@ -659,11 +667,12 @@ def test_a_dry_run_with_scored_folds_says_how_they_are_cut(tmp_path, capsys):
 
 
 @needs_engine
-def test_a_dry_run_pass_by_pass_says_so(tmp_path, capsys):
+def test_a_dry_run_pass_by_pass_says_so(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(tell, "verbose", True)
     o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, label="t", pass_by_pass=True)
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
-    assert "passes 3, pass by pass ·" in out and "pass 3 of 3 done" in out and "scored line" not in out
+    assert "passes 3, pass by pass ·" in out and "Cutting, pass 3 of 3" in out and "scored line" not in out
 
 
 def test_an_svg_sheet_says_where_its_marks_are_and_how_big_its_page_is(tmp_path):
@@ -698,3 +707,43 @@ def test_register_refuses_what_cant_work(monkeypatch, tmp_path, args, want):
     monkeypatch.setattr(cutting, "run_cut", lambda o: pytest.fail("cut"))
     result = CliRunner().invoke(cli.app, ["cut", *args])
     assert result.exit_code == 1 and want in result.output
+
+
+@needs_engine
+def test_a_cameo_that_cant_be_reached_stops_in_plain_words_with_its_log(monkeypatch, tmp_path):
+    """Until 2026-11-29 a failed connect raised UnboundLocalError: the proof-target bookkeeping in
+    run_cut's error path was only set after the connect."""
+    from mtgproxy.cameo import driver
+    from mtgproxy.cameo.transport import TransportError
+
+    def unreachable(*a, **k):
+        raise TransportError("Can't find the Cameo over Bluetooth (no device named like 'CAMEO 5 ALPHA').")
+
+    monkeypatch.setattr(driver, "open_transport", unreachable)
+    with pytest.raises(cutting.CutError, match="Can't find the Cameo over Bluetooth") as e:
+        cutting.run_cut(cutting.CutOptions(out_dir=tmp_path, label="t"))
+    assert e.value.log is not None and e.value.log.parent == tmp_path
+    (error,) = [json.loads(r) for r in e.value.log.read_text().splitlines() if '"error"' in r]
+    assert error["msg"].startswith("Can't find the Cameo")
+
+
+def test_a_stop_shows_what_happened_what_to_do_and_the_log_and_its_readings_only_when_verbose(
+    monkeypatch, capsys, tmp_path
+):
+    """Sheet 10 of the bun-ball batch (2026-11-29): the stop the operator reads."""
+    e = cutting.CutError(
+        "Couldn't find the top-right mark. Nothing was cut.\n"
+        "Check it printed cleanly and the sheet lies flat at that corner, then try again.",
+        "the sensor found no top-right L's upright leg within 3.5 mm of 13.1 mm down, 208.2 mm in",
+        tmp_path / "t.session.jsonl",
+    )
+    tell.failed(str(e), e.detail, e.log)
+    err = capsys.readouterr().err
+    assert err.splitlines() == [
+        "✗ Couldn't find the top-right mark. Nothing was cut.",
+        "  Check it printed cleanly and the sheet lies flat at that corner, then try again.",
+        f"  Log: {tmp_path / 't.session.jsonl'}",
+    ]
+    monkeypatch.setattr(tell, "verbose", True)
+    tell.failed(str(e), e.detail, e.log)
+    assert "      the sensor found no top-right L's upright leg within 3.5 mm" in capsys.readouterr().err

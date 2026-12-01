@@ -21,6 +21,11 @@ JOB_BLADE = "FX20,1\x03TJ0\x03!25,1"  # ... and the job's own, force 20, speed 2
 PARK = "M0,2870\x03"  # the head at the top edge's middle
 
 
+def heard(into: list[str]):
+    """An echo for SessionLog that keeps what the operator is told, with its detail after " | "."""
+    return lambda msg, warn=False, detail=None: into.append(msg if not detail else f"{msg} | {detail}")
+
+
 def machine():
     answers = {b"\x1b\x05": b"0\x03", b"FG": driver.FIRMWARE, b"TB123": FOUND}
     return RecordingTransport(lambda *a, **k: None, answers)
@@ -129,7 +134,7 @@ def test_r_goes_home_scans_again_and_traces_the_next_target():
 def test_q_cuts_nothing_more_and_goes_home():
     t = machine()
     confirm, _ = answers("q")
-    with pytest.raises(session.CutError, match="stopped at the proof cut"):
+    with pytest.raises(session.CutError, match="Stopped at the proof cut"):
         driver.cut(job(), t, log(), starts(), confirm)
     out = t.sent.decode("latin1")
     assert T1 in out and JOB not in out
@@ -139,7 +144,7 @@ def test_q_cuts_nothing_more_and_goes_home():
 def test_the_last_round_offers_no_rescan_and_r_there_stops():
     t = machine()
     confirm, asked = answers("r", "r", "r")
-    with pytest.raises(session.CutError, match="stopped at the proof cut"):
+    with pytest.raises(session.CutError, match="Stopped at the proof cut"):
         driver.cut(job(), t, log(), starts(), confirm)
     assert asked == [(0, True), (1, True), (2, False)]
     out = t.sent.decode("latin1")
@@ -151,7 +156,7 @@ def test_as_many_rounds_as_targets_are_left():
     t = machine()
     confirm, asked = answers("r")
     frame = session.Frame(297, 210, 5, 287, 200, targets=TARGETS[3:])  # the first three cut already
-    with pytest.raises(session.CutError, match="stopped at the proof cut"):
+    with pytest.raises(session.CutError, match="Stopped at the proof cut"):
         driver.cut(job(frame=frame), t, log(), starts(), confirm)
     assert asked == [(0, False)]  # one target left: no rescan
     assert traced(TARGETS[3]) in t.sent.decode("latin1")
@@ -162,9 +167,12 @@ def test_each_target_is_reported_as_it_is_cut():
     confirm, _ = answers("r", "y")
     seen = []
     said = []
-    driver.cut(job(), t, session.SessionLog(None, echo=said.append), starts(), confirm, on_target=seen.append)
+    driver.cut(job(), t, session.SessionLog(None, echo=heard(said)), starts(), confirm, on_target=seen.append)
     assert [tg.number for tg in seen] == [1, 2]
-    assert "proof: target 1 of 4 (100, 80 mm) cut, one pass at force 10, speed 5, depth 2" in said
+    assert (
+        "Proof cut on target 1 | proof: target 1 of 4 (100, 80 mm) cut, one pass at force 10, speed 5, depth 2"
+        in said
+    )
 
 
 def test_a_proof_blade_of_its_own_replaces_the_default():
@@ -180,17 +188,19 @@ def test_a_target_that_would_touch_the_job_is_left_out_and_the_next_one_taken():
     t = machine()
     confirm, _ = answers("y")
     said = []
-    driver.cut(job([near]), t, session.SessionLog(None, echo=said.append), starts(), confirm)
+    driver.cut(job([near]), t, session.SessionLog(None, echo=heard(said)), starts(), confirm)
     out = t.sent.decode("latin1")
     assert T1 not in out and traced(TARGETS[1]) in out
-    assert "proof: target 1 of 4 (100, 80 mm) would touch the job, so it is left out" in said
+    assert "Proof target 1 is skipped: its cut would touch the cards | target 1 of 4 (100, 80 mm)" in said
 
 
 def test_a_sheet_without_targets_stops_before_the_machine_moves():
     t = machine()
     confirm, asked = answers("y")
     bare = session.Frame(297, 210, 5, 287, 200)
-    with pytest.raises(session.CutError, match="no proof target to cut \\(the sheet has none\\)"):
+    with pytest.raises(
+        session.CutError, match=r"No proof target to cut: the sheet has none\. Nothing was cut\."
+    ):
         driver.cut(job(frame=bare), t, log(), starts(), confirm)
     assert not asked and "TB123" not in t.sent.decode("latin1")
 
@@ -217,7 +227,7 @@ def test_no_answer_on_the_terminal_means_stop():
         raise EOFError
 
     t = machine()
-    with pytest.raises(session.CutError, match="stopped at the proof cut"):
+    with pytest.raises(session.CutError, match="Stopped at the proof cut"):
         driver.cut(job(), t, log(), starts(), closed)
 
 
@@ -231,7 +241,8 @@ def test_a_mat_that_went_out_while_the_proof_waited_cuts_nothing_more(reply):
         t.answers[b"\x1b\x05"] = [b"2\x03", b"0\x03"]
         return reply
 
-    with pytest.raises(session.CutError, match="the mat went out while the proof cut waited"):
+    with pytest.raises(session.CutError, match="The mat went out while the proof cut waited") as e:
         driver.cut(job(), t, log(), starts(), unload_and_reload)
+    assert "proof targets cut so far: 1; --proof-from 1" in e.value.detail
     out = t.sent.decode("latin1")
     assert T1 in out and JOB not in out and out.count("TB123,") == 1

@@ -14,6 +14,11 @@ FRAME = session.Frame(page_w=297, page_h=210, inset=5, width=287, height=200)
 FOUND, NOT_FOUND = b"    0\x03", b"    1\x03"
 
 
+def heard(into: list[str]):
+    """An echo for SessionLog that keeps what the operator is told, with its detail after " | "."""
+    return lambda msg, warn=False, detail=None: into.append(msg if not detail else f"{msg} | {detail}")
+
+
 def machine(overrides=None):
     answers = {
         b"\x1b\x05": b"0\x03",
@@ -84,7 +89,7 @@ def test_when_no_start_finds_the_marks_nothing_is_cut_but_the_head_still_goes_ho
 
 def test_no_mat_means_nothing_is_sent_beyond_the_queries():
     t = machine({b"\x1b\x05": b"2\x03"})
-    with pytest.raises(session.CutError, match="no mat loaded"):
+    with pytest.raises(session.CutError, match="No mat loaded"):
         driver.cut(job(), t, log(), [(2.5, 2.5)])
     assert sent(t) == "\x1b\x04FG\x03\x1b\x05"
 
@@ -186,8 +191,9 @@ def test_sensing_moves_through_the_registered_frame_and_reads_each_point_without
 
 def test_sensing_refuses_when_the_scan_restores_its_light_from_the_slot_it_would_overwrite():
     t = machine({b"TB60": b"    4\x03", b"TB62": b"  120\x03"})
-    with pytest.raises(session.CutError, match="light slot reads 4"):
+    with pytest.raises(session.CutError, match="scan light is set up wrong") as e:
         driver.sense(FRAME, t, log(), [(7, 1)], sensing.profiles(FRAME))
+    assert "light slot reads 4" in e.value.detail
     assert "TB63" not in sent(t) and "TB123" not in sent(t)
 
 
@@ -227,8 +233,9 @@ def test_a_frame_the_print_agrees_with_is_cut_after_nine_readings_and_nothing_is
 
 def test_a_misread_the_sensor_cant_find_the_marks_for_either_stops_before_anything_is_cut():
     t = checked([INK, PAPER])  # every reading after the placement is paper
-    with pytest.raises(session.CutError, match="the sensor found no square within"):
+    with pytest.raises(session.CutError, match="Couldn't find the top-left square") as e:
         driver.cut(job(), t, log(), [driver.default_start(FRAME)], check=True)
+    assert "the sensor found no square within" in e.value.detail
     out = sent(t)
     assert out.count("TB123") == 1 and "TB122" not in out  # one scan, then the sensor
     assert "D" not in out.replace("TB", "")
@@ -237,8 +244,9 @@ def test_a_misread_the_sensor_cant_find_the_marks_for_either_stops_before_anythi
 
 def test_a_sheet_without_ink_under_the_square_is_never_scanned():
     t = checked([PAPER])
-    with pytest.raises(session.CutError, match="no square at "):
+    with pytest.raises(session.CutError, match="Couldn't find the sheet's top-left square") as e:
         driver.cut(job(), t, log(), [driver.default_start(FRAME)], check=True)
+    assert "no square at " in e.value.detail
     assert "TB123" not in sent(t)
 
 
@@ -253,8 +261,9 @@ def test_a_leg_centre_that_misses_by_a_hair_is_read_a_quarter_mm_either_side():
 
 def test_the_light_slot_the_scan_uses_is_never_overwritten():
     t = machine({b"TB60": b"    4\x03"})
-    with pytest.raises(session.CutError, match="light slot reads 4"):
+    with pytest.raises(session.CutError, match="scan light is set up wrong") as e:
         driver.cut(job(), t, log(), [driver.default_start(FRAME)], check=True)
+    assert "light slot reads 4" in e.value.detail
     assert "TB63" not in sent(t) and "TB123" not in sent(t)
 
 
@@ -291,11 +300,12 @@ def test_a_shadow_edge_dark_on_one_side_only_is_no_leg():
     said = []
     edge = [b"  215\x03", b"  220\x03", b"  205\x03", b"  230\x03", b"  180\x03"]
     t = checked([*PLACED, *FLAT, *SQUARE_OK, *edge, INK, INK, INK, PAPER])  # then paper everywhere
-    with pytest.raises(session.CutError, match="the sensor found no square"):
+    with pytest.raises(session.CutError, match="Couldn't find the top-left square") as e:
         driver.cut(
-            job(), t, session.SessionLog(None, echo=said.append), [driver.default_start(FRAME)], check=True
+            job(), t, session.SessionLog(None, echo=heard(said)), [driver.default_start(FRAME)], check=True
         )
-    assert "check: top-right, the vertical leg: read 215 (paper) where ink should be" in said
+    assert "the sensor found no square" in e.value.detail
+    assert any("top-right, the vertical leg: read 215 (paper) where ink should be" in m for m in said)
     assert "D" not in sent(t).replace("TB", "")
 
 
@@ -339,10 +349,11 @@ def test_a_sheet_that_doesnt_lie_flat_by_a_mark_is_never_scanned():
     with pytest.raises(session.CutError) as e:
         driver.cut(job(), t, log(), [driver.default_start(FRAME)], check=True)
     assert str(e.value) == (
-        "the sheet lifts off the mat at its top-right corner (blank paper inside the top-right L reads 255, "
-        "like ink; mid-top: 171). Press it down onto the mat, the mat on a table; if it won't stay down, "
-        "retack the mat or use its other side. Reload and rerun: nothing was cut"
+        "The sheet lifts off the mat at its top-right corner. Nothing was cut.\n"
+        "Press it down onto the mat, with the mat on a table; if it won't stay down, re-tack the mat or "
+        "use its other side. Reload and try again."
     )
+    assert e.value.detail == "blank paper inside the top-right L reads 255, like ink; mid-top: 171"
     out = sent(t).replace("\x1b\x05", "")
     assert "TB123" not in out and "TB122" not in out and out.count("TB63,4") == len(PLACED) + 4
     assert out.rindex("TB63,4") < out.rindex("TB61,0")  # the light back for the next job, checked or not
@@ -362,10 +373,12 @@ def test_paper_that_barely_stands_out_warns_and_still_cuts():
     said = []
     t = checked([*PLACED, PAPER, PAPER, PAPER, b"  232\x03", *MARKS_OK])  # the bottom-left L's paper at 232
     driver.cut(
-        job(), t, session.SessionLog(None, echo=said.append), [driver.default_start(FRAME)], check=True
+        job(), t, session.SessionLog(None, echo=heard(said)), [driver.default_start(FRAME)], check=True
     )
     assert any(
-        line.startswith("check: low contrast inside the bottom-left L (blank paper: 232") for line in said
+        line.startswith("The paper by the bottom-left mark reads dark")
+        and "low contrast inside the bottom-left L (blank paper: 232" in line
+        for line in said
     )
     assert "D" in sent(t).replace("TB", "")
 
@@ -444,14 +457,18 @@ def test_a_sheet_without_ink_under_the_square_is_told_where_its_corner_goes(fram
         driver.cut(replace(job(), frame=frame), t, log(), [driver.default_start(frame)], check=True)
     my, mx = frame.on_mat(7.5, 7.5)
     assert str(e.value) == (
+        "Couldn't find the sheet's top-left square on the mat. Nothing was cut.\n"
+        f"Put the paper's top-left corner {corner} corner, reload and try again."
+    )
+    assert e.value.detail == (
         f"no square at {my:g} mm down, {mx:g} mm in on the mat, where it should be, nor within 4.5 mm of it "
-        f"any way: put the paper's top-left corner {corner}, reload and rerun"
+        "any way"
     )
 
 
 def test_the_stops_after_a_scan_say_where_the_papers_corner_goes():
-    corner = "corner 3 mm right and 2 mm down of the mat grid's"
-    with pytest.raises(session.CutError, match=f"the paper's top-left {corner}, nothing printed"):
+    corner = "corner lies 3 mm right and 2 mm down of the mat grid's corner"
+    with pytest.raises(session.CutError, match=f"its top-left {corner}, and nothing is printed"):
         driver.cut(replace(job(), frame=SHIFTED), machine({b"TB123": NOT_FOUND}), log(), [(9, 4)])
 
 
@@ -461,8 +478,8 @@ def test_the_stops_after_a_scan_say_where_the_papers_corner_goes():
 # the placement reading read 246 at page (7.5, 7.5), mat (10.5, 10.5).
 DECK_BOX = replace(FRAME, paper_at=(3.0, 3.0))  # A4 landscape, marks 5 mm in, the pouch on the tack
 TURNED = (
-    "the sheet lies portrait, as it leaves the printer: turn it a quarter anticlockwise so the square "
-    "is top-left, reload and rerun"
+    "The sheet lies portrait, as it comes out of the printer. Nothing was cut.\n"
+    "Turn it a quarter turn anticlockwise so the square is top-left, reload and try again."
 )
 
 
@@ -477,22 +494,25 @@ def placement_readings(frame, readings, tmp_path):
     events = [json.loads(line) for line in path.read_text().splitlines()]
     placed = [(r["event"], r["x"], r["y"], r["level"]) for r in events if r["event"].startswith("placement")]
     assert "TB123" not in sent(t) and "TB122" not in sent(t)  # nothing scanned, nothing cut
-    return str(e.value), moves(sent(t).replace("\x1b\x05", "")), placed
+    return e.value, moves(sent(t).replace("\x1b\x05", "")), placed
 
 
 def test_a_landscape_sheet_loaded_as_printed_is_told_to_turn_a_quarter(tmp_path):
     # The square's middle read 246; then ink everywhere: no paper to judge it by, no square anywhere.
     error, at, placed = placement_readings(DECK_BOX, [b"  246\x03", INK], tmp_path)
-    assert error == TURNED
+    assert str(error) == TURNED
     assert at[0] == (210, 210) and at[-1] == (210, 4110)  # mat (10.5, 205.5): page (202.5, 7.5) + 3 mm
     assert placed[0] == ("placement", 7.5, 7.5, 246) and placed[-1] == ("placement_turned", 202.5, 7.5, 255)
 
 
 def test_a_landscape_sheet_with_paper_where_a_turned_square_lies_gets_the_placement_stop(tmp_path):
     error, at, placed = placement_readings(DECK_BOX, [PAPER], tmp_path)
-    assert error == (
-        "no square at 10.5 mm down, 10.5 mm in on the mat, where it should be, nor within 4.5 mm of it any "
-        "way: put the paper's top-left corner 3 mm right and 3 mm down of the mat grid's, reload and rerun"
+    assert str(error) == (
+        "Couldn't find the sheet's top-left square on the mat. Nothing was cut.\n"
+        "Put the paper's top-left corner 3 mm right and 3 mm down of the mat grid's corner, reload and try again."
+    )
+    assert error.detail == (
+        "no square at 10.5 mm down, 10.5 mm in on the mat, where it should be, nor within 4.5 mm of it any way"
     )
     assert at[-1] == (210, 4110) and placed[-1][0] == "placement_turned"
 
@@ -500,7 +520,8 @@ def test_a_landscape_sheet_with_paper_where_a_turned_square_lies_gets_the_placem
 def test_a_portrait_sheet_without_ink_under_the_square_is_never_read_turned(tmp_path):
     portrait = session.Frame(page_w=210, page_h=297, inset=3.5, width=203, height=279, length=6, inset_y=9)
     error, at, placed = placement_readings(portrait, [PAPER], tmp_path)
-    assert error.startswith(
+    assert str(error).startswith("Couldn't find the sheet's top-left square on the mat")
+    assert error.detail.startswith(
         "no square at 11.5 mm down, 6 mm in on the mat, where it should be, nor within 4.5 mm"
     )
     assert at[0] == (230, 120) and "placement_turned" not in [p[0] for p in placed]
@@ -527,21 +548,22 @@ def test_a_machine_that_loses_its_place_on_the_proof_cut_never_cuts_the_job():
     t = checked([*PLACED, *FLAT, *MARKS_OK, PAPER])  # after the proof cut a leg reads paper
     asked = []
     targeted = replace(job(), frame=replace(FRAME, targets=proof.targets([(100, 80), (120, 80)])))
-    with pytest.raises(session.CutError, match="after the proof cut the marks no longer read"):
+    with pytest.raises(session.CutError, match="lost its place cutting the proof square") as e:
         driver.cut(
             targeted, t, log(), [driver.default_start(FRAME)], lambda *a: asked.append(a) or "y", check=True
         )
+    assert "after the proof cut the marks no longer read" in e.value.detail
     assert not asked  # stopped before anyone was asked
     assert sent(t).replace("TB", "").count("D") == 3  # the target's outline and X, nothing more
 
 
 def test_a_pause_on_the_machine_waits_for_the_operator_and_the_cut_carries_on():
     said = []
-    s_log = session.SessionLog(None, echo=said.append)
+    s_log = session.SessionLog(None, echo=heard(said))
     t = machine({b"\x1b\x05": [b"1\x03", b"3\x03", b"3\x03", b"3\x03", b"1\x03", b"0\x03"]})
     s = session.Session(t, s_log)
     assert s.wait_ready(5, poll=0) == "ready"  # moving, paused three polls, moving, then done
-    assert said.count("paused on the Cameo: press its pause button again to carry on") == 1
+    assert said.count("Paused on the Cameo: press its pause button again to carry on") == 1
     assert protocol.status_of(b"3\x03") == "paused"
 
 
@@ -567,7 +589,7 @@ def test_scores_go_first_in_one_light_pass_then_the_cut_with_its_own_blade(tmp_p
     job = driver.plan(page(tmp_path, OUTLINE + FOLDS), FRAME, BOX, 3, (0.0, 0.0), SCORE)
     assert (len(job.scores), len(job.lines), job.score_blade) == (2, 1, SCORE)
     t, said = machine(), []
-    driver.cut(job, t, session.SessionLog(None, echo=said.append), [driver.default_start(FRAME)])
+    driver.cut(job, t, session.SessionLog(None, echo=heard(said)), [driver.default_start(FRAME)])
     out = sent(t)
     # The scan, the box's blade, then the score blade, both folds once, the box's blade again and the
     # outline (registered from the top-left mark at 5, 5 mm: the fold at x 70 starts at y 17, x 65).
@@ -579,7 +601,7 @@ def test_scores_go_first_in_one_light_pass_then_the_cut_with_its_own_blade(tmp_p
     )
     assert out.count("M340,1300") == out.count("M1300,340") == out.count("M300,300") == 1
     assert out.count("FX15,1") == 2 and out.count("\\0,0\x03Z4140,5880\x03") == 3  # one area throughout
-    assert "scored 2 line(s) at force 15, speed 4, depth 3; cutting now" in said
+    assert "Scored 2 fold line(s) | force 15, speed 4, depth 3" in said
 
 
 def test_an_svg_without_scores_cuts_exactly_as_before(tmp_path):
@@ -615,15 +637,15 @@ def test_pass_by_pass_cuts_every_path_once_then_again_saying_when_each_pass_is_d
     ordered = geometry.order(geometry.load_svg(f), start=(FRAME.inset, FRAME.top))
     assert job.lines == geometry.passes(ordered, 1) and job.repeat == 3
     t, said = machine(), []
-    driver.cut(job, t, session.SessionLog(None, echo=said.append), [driver.default_start(FRAME)])
+    driver.cut(job, t, session.SessionLog(None, echo=heard(said)), [driver.default_start(FRAME)])
     out = sent(t)
     dash, outline = "M700,1100", "M300,300"  # inside the outline, so cut first in every pass
     assert out.count(dash) == out.count(outline) == 3
     assert out.index(dash) < out.index(outline) < out.index(dash, out.index(outline))
-    assert [m for m in said if m.startswith("pass ")] == [
-        "pass 1 of 3 done",
-        "pass 2 of 3 done",
-        "pass 3 of 3 done",
+    assert [m for m in said if m.startswith("Cutting")] == [
+        "Cutting, pass 1 of 3",
+        "Cutting, pass 2 of 3",
+        "Cutting, pass 3 of 3",
     ]
     # Each lap of the outline is its own move: one lap and the overcut a pass, not three in a row.
     draws = [c for c in out.split("\x03") if c.startswith("D")]
@@ -633,10 +655,10 @@ def test_pass_by_pass_cuts_every_path_once_then_again_saying_when_each_pass_is_d
     driver.cut(
         driver.plan(f, FRAME, BOX, 3, (0.0, 0.0), SCORE),
         t,
-        session.SessionLog(None, echo=said.append),
+        session.SessionLog(None, echo=heard(said)),
         [driver.default_start(FRAME)],
     )
-    assert sent(t).count(outline) == 1 and not any(m.startswith("pass ") for m in said)
+    assert sent(t).count(outline) == 1 and not any("pass" in m for m in said)
 
 
 def test_scores_and_cuts_both_stay_on_the_paper(tmp_path):
@@ -654,7 +676,7 @@ def test_a_scored_job_reads_the_marks_after_the_blade_change_before_it_cuts():
     t = checked([*PLACED, *FLAT, *MARKS_OK, INK])  # every reading after the check reads ink
     said = []
     driver.cut(
-        scored_job(), t, session.SessionLog(None, echo=said.append), [driver.default_start(FRAME)], check=True
+        scored_job(), t, session.SessionLog(None, echo=heard(said)), [driver.default_start(FRAME)], check=True
     )
     out = sent(t)
     fold, square = (
@@ -663,13 +685,14 @@ def test_a_scored_job_reads_the_marks_after_the_blade_change_before_it_cuts():
     scores_at, outline_at = out.index(fold), out.index(square)  # the fold's first move, then the square's
     between = out[scores_at:outline_at]
     assert between.count("TB63,4") == 2 and "TF5,1" in between  # the cut blade back, then one L's legs
-    assert "check: the marks still read where the scan put them after the scores" in said
+    assert "Marks still in place after the scoring | the marks still read where the scan put them" in said
 
 
 def test_a_machine_that_loses_its_place_changing_blades_never_cuts_the_outline():
     t = checked([*PLACED, *FLAT, *MARKS_OK, PAPER])  # after the scores a leg reads paper
-    with pytest.raises(session.CutError, match="after the scores the marks no longer read"):
+    with pytest.raises(session.CutError, match="lost its place changing from the scoring blade") as e:
         driver.cut(scored_job(), t, log(), [driver.default_start(FRAME)], check=True)
+    assert "after the scores the marks no longer read" in e.value.detail
     out = sent(t)
     fold, square = (
         session.cut_commands(replace(scored_job(), lines=ls))[0] for ls in (scored_job().scores, job().lines)
@@ -736,9 +759,9 @@ def test_going_home_on_a_paused_machine_gives_up_instead_of_waiting_for_ever(mon
     clock = iter(range(0, 10_000, 30))
     monkeypatch.setattr(session.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(session.time, "sleep", lambda s: None)
-    s = session.Session(t, session.SessionLog(None, echo=said.append))
+    s = session.Session(t, session.SessionLog(None, echo=heard(said)))
     s.touched = True
-    driver.wrap_up(s, t, session.SessionLog(None, echo=said.append))
+    driver.wrap_up(s, t, session.SessionLog(None, echo=heard(said)))
     assert any("switch it off and on" in m for m in said)
 
 
@@ -755,5 +778,5 @@ def test_bluetooth_switched_off_says_so_in_plain_words(monkeypatch):
         )
 
     monkeypatch.setattr(bleak.BleakScanner, "find_device_by_filter", off)
-    with pytest.raises(TransportError, match=r"Bluetooth is unavailable.*blueutil -p 1.*--usb"):
+    with pytest.raises(TransportError, match=r"(?s)Bluetooth is unavailable.*blueutil -p 1.*--usb"):
         BleTransport.connect("CAMEO 5 ALPHA", lambda *a, **k: None, timeout=1)

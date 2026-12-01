@@ -119,6 +119,20 @@ def plan(
     return job
 
 
+def connected(log: SessionLog, firmware: str, t: Transport) -> None:
+    """Tell the operator the Cameo answered and holds a mat."""
+    how = {"ble": "Bluetooth", "usb": "USB"}.get(t.name.split()[0])
+    if how is None:  # the dry run's stand-in, which run_cut has already named
+        log.note(f"connected: {firmware} via {t.name}")
+        return
+    log.say(f"Connected over {how}, mat loaded", f"{firmware} via {t.name}")
+
+
+def lying(turn: float) -> str:
+    """How the sheet lies on the mat, for the operator: 'the sheet lies square', 'the sheet is turned 0.3°'."""
+    return "the sheet lies square" if abs(turn) < 0.05 else f"the sheet is turned {abs(turn):.1f}°"
+
+
 def open_transport(connection: str, ble_name: str, log: SessionLog, dry_run: bool) -> Transport:
     if dry_run:
         return RecordingTransport(log, DRY_ANSWERS)
@@ -182,7 +196,11 @@ def cut(
                 s.finish()
                 s.wait_ready(60)
             firmware = s.preflight()
-            log.say(f"connected: {firmware} via {t.name}, mat loaded")
+            if attempt == 0:
+                connected(log, firmware, t)
+                log.say("Finding the marks")
+            else:
+                log.note(f"connected: {firmware} via {t.name}, mat loaded")
             if check and attempt == 0:
                 slot = check_light_slot(s, log)
             s.prepare()
@@ -192,8 +210,9 @@ def cut(
                     s.sensor = DebugSensor.open(s, firmware)
                     if register == "sensor" and s.sensor is None:
                         raise CutError(
-                            "--register sensor needs the Cameo's debug sensor (firmware V1.04, answering a2), "
-                            "which isn't there: rerun with --register scan to register by the Cameo's own scan"
+                            "The Cameo's debug sensor isn't answering, and --register sensor needs it.\n"
+                            "Rerun with --register scan to find the marks with the Cameo's own scan.",
+                            "the debug sensor is firmware V1.04's, answering a2",
                         )
                     placed = check_placement(s, job.frame, log)
                     starts = follow(starts, job.frame, placed)  # the square sits off: so does the sheet
@@ -224,11 +243,14 @@ def cut(
                     raise
                 if not check:
                     raise
-                log.say(f"{e.args[0].split('. ')[0]}: finding the marks with the sensor instead")
+                log.warn(
+                    "The Cameo's scan didn't find the marks: finding them with the sensor instead",
+                    "; ".join(filter(None, (str(e).replace("\n", " "), e.detail))),
+                )
                 where = partial(_on_mat, job.frame)
             if where is None and not by_sensor:
                 if low != (0.0, 0.0) and attempt == 0:
-                    log.say(
+                    log.note(
                         f"cut reaches {max(0.0, -reach[1]):.2f} mm above / {max(0.0, -reach[0]):.2f} mm left "
                         f"of the top-left mark: cutting area widened to {low[0]:g}, {low[1]:g} mm"
                     )
@@ -238,8 +260,6 @@ def cut(
                 failed = check_marks(s, job.frame, log, flat, seen=seen)
                 s.send(protocol.select_light(slot))  # for the rescan, or the next sheet's scan
                 if failed:
-                    for line in failed:
-                        log.say(f"check: {line}")
                     beside = {what: level for (mark, what), level in seen.items() if mark == "top-left"}
                     reference = (
                         flat.reference if flat.scale is sensing.TB63 else top_margin(s, job.frame, log)
@@ -250,20 +270,20 @@ def cut(
                             f"{beside.get(w)} {at}"
                             for w, at in zip(sensing.BESIDE_SQUARE, sides, strict=True)
                         )
-                        raise CutError(
-                            sensing.press_down(
-                                ["top-left"],
-                                f"blank paper beside the square reads {', '.join(each)} and {last}, against "
-                                f"{reference} in the middle of the top margin",
-                            )
+                        raise sensing.press_down(
+                            ["top-left"],
+                            f"blank paper beside the square reads {', '.join(each)} and {last}, against "
+                            f"{reference} in the middle of the top margin; " + "; ".join(failed),
                         )
-                    log.say(
-                        "the marks don't read where the scan put them: finding them with the sensor instead"
+                    log.warn(
+                        "The marks don't read where the Cameo's scan put them: finding them with the sensor instead",
+                        "; ".join(failed),
                     )
                     where = job.frame.machine
                 else:
                     log.say(
-                        f"check: every mark reads where the scan put it ({len(sensing.checks(job.frame))} readings)"
+                        "Marks checked",
+                        f"every mark reads where the scan put it ({len(sensing.checks(job.frame))} readings)",
                     )
             if where is not None:
                 job = surveyed(s, job, log, flat, slot, where, through_scan=scanned)
@@ -403,8 +423,9 @@ def surveyed(
     turn = fit.turn()
     way = "clockwise" if turn > 0 else "anticlockwise"
     log.say(
+        f"Marks found with the sensor; {lying(turn)}",
         f"the sensor found every mark ({n[0]} readings, {time.monotonic() - t0:.0f} s), the sheet turned "
-        f"{abs(turn):.2f}° {way}: cutting through where it found them"
+        f"{abs(turn):.2f}° {way}: cutting through where it found them",
     )
     return replace(job, frame=replace(f, fit=fit))
 
@@ -450,10 +471,11 @@ def sensor_registered(s: Session, job: Job, log: SessionLog, flat: sensing.Flatn
             readings=sensor.reads - reads0,
             seconds=round(t1 - t0, 2),
         )
-        log.say(
+        found_them = (
             f"the sensor found every mark ({sensor.reads - reads0} readings, {t1 - t0:.1f} s): {width:.2f} x "
             f"{height:.2f} mm apart against {f.width:g} x {f.height:g} printed, the sheet turned {fit.turn():.2f}°"
         )
+        log.note(found_them)
         failed = check_marks(s, found, log, flat, scale=sensing.A2_SCALE)
         log(
             "sensor_check",
@@ -464,16 +486,18 @@ def sensor_registered(s: Session, job: Job, log: SessionLog, flat: sensing.Flatn
     finally:
         lights_back(s, slot)
     if failed:
-        for line in failed:
-            log.say(f"check: {line}")
         raise CutError(
-            "the marks don't read where the sensor's own fit puts them ("
+            "The marks don't read where the sensor found them. Nothing was cut.\n"
+            "Check the sheet lies flat and the marks are clean, then try again.",
+            f"{found_them}; then "
             + "; ".join(failed)
-            + "): nothing was "
-            "cut. Check the sheet lies flat and the marks are clean; cut-proxies --diagnose shows what the "
-            "sensor sees at each mark"
+            + "; cut-proxies --diagnose shows what the sensor sees "
+            "at each mark",
         )
-    log.say(f"check: every mark reads where the sensor put it ({len(sensing.checks(found))} readings)")
+    log.say(
+        f"Marks found and checked; {lying(fit.turn())}",
+        f"{found_them}; every mark reads where the sensor put it ({len(sensing.checks(found))} readings)",
+    )
     return replace(job, frame=found)
 
 
@@ -484,10 +508,10 @@ def proof_targets(job: Job, log: SessionLog) -> list[proof.Target]:
     kept, touching = proof.clear_of(sheet, job.shapes or job.lines)
     of = max((tg.number for tg in sheet), default=0)
     for tg in touching:
-        log.say(f"proof: {tg.name(of)} would touch the job, so it is left out")
+        log.say(f"Proof target {tg.number} is skipped: its cut would touch the cards", tg.name(of))
     if not kept:
-        why = "every one would touch the job" if sheet else "the sheet has none"
-        raise CutError(f"no proof target to cut ({why}): nothing was cut. Rerun without --proof")
+        why = "each would touch the cards" if sheet else "the sheet has none"
+        raise CutError(f"No proof target to cut: {why}. Nothing was cut.\nRerun without --proof.")
     return kept
 
 
@@ -531,10 +555,11 @@ def kept_place(
     lost = held(s, frame, log, flat, slot, near)
     if lost:
         raise CutError(
-            f"after the scores the marks no longer read where the scan put them ({'; '.join(lost)}): the "
-            "machine lost its place changing blades, so nothing else was cut"
+            "The Cameo lost its place changing from the scoring blade to the cutting blade: the folds are "
+            "scored, nothing else was cut.",
+            f"after the scores the marks no longer read where the scan put them: {'; '.join(lost)}",
         )
-    log.say("check: the marks still read where the scan put them after the scores")
+    log.say("Marks still in place after the scoring", "the marks still read where the scan put them")
 
 
 def check_light_slot(s: Session, log: SessionLog) -> int:
@@ -544,7 +569,9 @@ def check_light_slot(s: Session, log: SessionLog) -> int:
     log("light", selected=slot, slot=SENSE_SLOT)
     if slot is None or slot == SENSE_SLOT:
         raise CutError(
-            f"the scan's light slot reads {slot!r}: reading the marks would overwrite it. Power-cycle the Cameo"
+            "The Cameo's scan light is set up wrong for reading the marks. Nothing was cut.\n"
+            "Switch the Cameo off and on, then try again.",
+            f"the scan's light slot reads {slot!r}: reading the marks would overwrite it",
         )
     s.send(protocol.select_light(slot))
     return slot
@@ -647,14 +674,15 @@ def check_placement(s: Session, frame: Frame, log: SessionLog) -> Frame:
             log("placement_turned", x=t.x, y=t.y, level=t_level, reply=t_reply)
             if t.reads(t_level, None, sc) is True:
                 raise CutError(
-                    "the sheet lies portrait, as it leaves the printer: turn it a quarter anticlockwise so "
-                    "the square is top-left, reload and rerun"
+                    "The sheet lies portrait, as it comes out of the printer. Nothing was cut.\n"
+                    "Turn it a quarter turn anticlockwise so the square is top-left, reload and try again."
                 )
         my, mx = frame.on_mat(c.y, c.x)
         raise CutError(
+            "Couldn't find the sheet's top-left square on the mat. Nothing was cut.\n"
+            f"Put the paper's top-left corner {frame.placed()} corner, reload and try again.",
             f"no square at {my:g} mm down, {mx:g} mm in on the mat, where it should be, nor within "
-            f"{HUNT_RANGE[1]:g} mm of it any way: put the paper's top-left corner {frame.placed()}, reload "
-            "and rerun"
+            f"{HUNT_RANGE[1]:g} mm of it any way",
         )
     there = frame if found == (0.0, 0.0) else moved(frame, found)
     log("located", dx=found[0], dy=found[1], paper_at=there.paper_at)
@@ -822,11 +850,9 @@ def locate(
     if ink is None or c.reads(ink, beside if sc.blank(beside) else None, sc) is not True:
         return None
     if beside is not None and not sc.blank(beside):
-        raise CutError(
-            sensing.press_down(
-                ["top-left"],
-                f"blank paper {LOCATE_SPAN:g} mm right of the square's middle reads {beside}, like its ink ({ink})",
-            )
+        raise sensing.press_down(
+            ["top-left"],
+            f"blank paper {LOCATE_SPAN:g} mm right of the square's middle reads {beside}, like its ink ({ink})",
         )
     # Halfway between the paper and full ink (sensing.FULL), not the middle's own reading: a middle
     # near an edge of the square (the sheet up to 2.5 mm off) reads dim, and halfway to that would put
@@ -889,9 +915,9 @@ def check_flat(s: Session, frame: Frame, log: SessionLog) -> sensing.Flatness:
     flat = read_flat(s, frame, log)
     stop = flat.stop()
     if stop:
-        raise CutError(stop)
-    for line in flat.notes():
-        log.say(f"check: {line}")
+        raise stop
+    for msg, detail in flat.warnings():
+        log.warn(msg, detail)
     return flat
 
 
@@ -965,7 +991,7 @@ def check_marks(
                     and all(c.reads(v, paper) is False and peak - v >= sensing.CONTRAST for v in sides)
                 ):
                     seen_as = True
-                    log.say(
+                    log.note(
                         f"check: {c.mark}, {c.what} reads faint ({peak}) against paper at {sides[0]}/{sides[1]}"
                     )
         unproven = c.ink and seen_as is True and not flat.paper_beside(c.mark)
@@ -1020,15 +1046,16 @@ def prove(
         on_target(target)
     of = max(tg.number for tg in job.frame.targets)
     log.say(
-        f"proof: {target.name(of)} cut, one pass at force {blade.force}, speed {blade.speed}, depth {blade.depth}"
+        f"Proof cut on target {target.number}",
+        f"proof: {target.name(of)} cut, one pass at force {blade.force}, speed {blade.speed}, depth {blade.depth}",
     )
     s.setup(job.blade, job.frame, low)  # the job's own blade, before anything else is cut
     if verify:
         lost = verify()
         if lost:
             raise CutError(
-                f"after the proof cut the marks no longer read where the scan put them ({'; '.join(lost)}): "
-                "the machine lost its place cutting it, so the job isn't cut. Rerun"
+                "The Cameo lost its place cutting the proof square: the cards aren't cut.\nTry again.",
+                f"after the proof cut the marks no longer read where the scan put them: {'; '.join(lost)}",
             )
     f = job.frame  # the head to the top edge's middle, off every corner
     s.send(protocol.move(*f.machine(f.inset + f.width / 2, f.top)))
@@ -1041,16 +1068,17 @@ def prove(
         # job where it was. On 2026-11-15 the foil sheet was unloaded to peel its proof square and
         # reloaded 0.74 mm off, and y was nearly answered.
         raise CutError(
-            "the mat went out while the proof cut waited, so the sheet no longer lies where the marks were "
-            f"read: nothing else was cut. Rerun to register it again (proof targets cut so far: {target.number}; "
-            f"--proof-from {target.number} for another proof, or no --proof when this one looked right)"
+            "The mat went out while the proof cut waited, so the sheet no longer lies where the marks were "
+            "read: nothing else was cut.\nTry again to find the marks afresh.",
+            f"proof targets cut so far: {target.number}; --proof-from {target.number} for another proof, or "
+            "no --proof when this one looked right",
         )
     if answer == "y":
         return True
     if answer == "r" and rescan:
-        log.say(f"rescanning (proof round {round_ + 1}): its cut goes on the next target")
+        log.say(f"Finding the marks again (proof round {round_ + 1}); its proof cut goes on the next target")
         return False
-    raise CutError("stopped at the proof cut: nothing else was cut")
+    raise CutError("Stopped at the proof cut: nothing else was cut.")
 
 
 def ask(s: Session, confirm: Confirm, attempt: int, rescan: bool, poll_s: float = 1.0) -> tuple[str, bool]:
@@ -1081,7 +1109,7 @@ def probe(frame: Frame, t: Transport, log: SessionLog, starts: list[tuple[float,
     replies: dict[str, list[str | None]] = {}
     try:
         firmware = s.preflight()
-        log.say(f"connected: {firmware} via {t.name}, mat loaded")
+        connected(log, firmware, t)
         s.prepare()
 
         def ask(phase: int) -> None:
@@ -1114,7 +1142,7 @@ def sense(
     s = Session(t, log)
     try:
         firmware = s.preflight()
-        log.say(f"connected: {firmware} via {t.name}, mat loaded")
+        connected(log, firmware, t)
         slot = check_light_slot(s, log)
         s.prepare()
         start = s.register(frame, starts)
@@ -1143,7 +1171,7 @@ def diagnose(frame: Frame, t: Transport, log: SessionLog) -> tuple[list[sensing.
     seen: list[sensing.Seen] = []
     try:
         firmware = s.preflight()
-        log.say(f"connected: {firmware} via {t.name}, mat loaded")
+        connected(log, firmware, t)
         slot = check_light_slot(s, log)
         s.prepare()
 
@@ -1195,13 +1223,11 @@ def wrap_up(s: Session, t: Transport, log: SessionLog) -> None:
         if s.touched:
             s.finish()
             if s.wait_ready(60, out_pause=False) == "paused":
-                log.say(
-                    "the Cameo is paused with the job's last commands in it: switch it off and on to drop "
+                log.warn(
+                    "The Cameo is paused with the job's last commands in it: switch it off and on to drop "
                     "them (pressing pause carries them out, then goes home)"
                 )
     except Exception as e:  # the link may already be gone
-        log.say(
-            f"WARNING: couldn't send the return to the origin ({e}); power-cycle the Cameo before the next job"
-        )
+        log.warn("Couldn't send the Cameo home: switch it off and on before the next job", str(e))
     finally:
         t.close()

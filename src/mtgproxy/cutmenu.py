@@ -123,7 +123,7 @@ def after_cut(sheet: int, proof: bool = False) -> str:
 def after_error(sheet: int) -> str:
     """After a failed job (marks not found, proof stopped, connection lost): "retry" or "done"."""
     return _select(
-        f"Sheet {sheet} failed. Straighten or reload it, or check the Cameo, then:",
+        f"Sheet {sheet} stopped. Once it's sorted:",
         [Choice("try again: same job", "retry"), Choice("done", "done")],
     )
 

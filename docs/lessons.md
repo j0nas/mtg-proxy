@@ -69,6 +69,29 @@ problem. Measure first; then build for what was measured.
 is safe (the process has already loaded it), so the fix that makes the next failure cost seconds
 goes in first, and a run that is going to fail is stopped and restarted on it.
 
+**A message has two readers: the operator at the Cameo and whoever debugs the log.** The operator
+needs what happened, whether anything was cut, and what to do with their hands, in the words on the
+sheet ("the top-right mark"). The debugger needs millimetres, sensor levels and the code's own names
+("upright leg", "TB63"). One string serving both served the operator badly. Put the plain sentence
+on the terminal and the numbers in the session log beside it (`detail`), and keep both when writing
+a new stop.
+
+## 2026-11-29: the cut's output was written for the log, and the operator stopped reading it
+
+Sheet 10 of the bun-ball batch stopped with "the sensor found no top-right L's upright leg within 3.5
+mm of 13.1 mm down, 208.2 mm in, where the other marks put it", under a header of mark insets, a
+blade line with offsets, a scan start in millimetres, and a warning quoting raw levels ("low contrast
+inside the top-right L (blank paper: 375, mid-top: 508)"). Jonas, cutting the batch, asked for output
+meant for him. Every line had been written while debugging registration, for an agent reading the
+log, and the terminal echoed the same strings.
+
+What changed: `SessionLog.say` and `warn` take the operator's sentence and a `detail`; both go to the
+log, the terminal shows the sentence (`tell.py`), and `cut --verbose` adds the detail. `CutError`
+carries a `detail` the same way, and the session log now records the stop as an `error` event. A
+run is a headline ("Cutting bun-ball, sheet 10: 9 cards, laminate blade, 3 passes"), a few steps,
+`!` warnings, and a stop that says what to check. The low-contrast warning now names the likely
+cause: paper reads darker the nearer it lifts to the sensor.
+
 ## 2026-11-15: the first foil sheet
 
 The first sheet on holographic sticker paper (`foil-staples`), kiss-cut with the new `foil` preset.

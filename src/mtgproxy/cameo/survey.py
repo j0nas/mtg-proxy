@@ -317,12 +317,13 @@ def survey(
 
         return read
 
-    def missing(what: str, where_: tuple[float, float], reach: float) -> CutError:
+    def missing(mark: str, what: str, where_: tuple[float, float], reach: float) -> CutError:
         y, x = where_
         return CutError(
+            f"Couldn't find {sensing.mark_name(mark)}. Nothing was cut.\n"
+            "Check it printed cleanly and the sheet lies flat at that corner, then try again.",
             f"the sensor found no {what} within {reach:g} mm of {y:.1f} mm down, {x:.1f} mm in, where the "
-            "other marks put it: nothing was cut. Check that mark is clean and the sheet lies flat there, "
-            "then rerun"
+            "other marks put it",
         )
 
     # The square: its middle where expected, else a grid round it; both edges across, then down.
@@ -355,13 +356,11 @@ def survey(
         if len(seen) >= mode.blind and not any(
             v is not None and not sc.inkward(v, blank_below) for v in seen
         ):
-            raise CutError(
-                sensing.press_down(
-                    ["top-left"],
-                    f"blank paper round the square reads {min(v for v in seen if v is not None)}-"
-                    f"{max(v for v in seen if v is not None)}, like ink, where it read "
-                    f"{'paper' if sq_paper is None else sq_paper} before the scan",
-                )
+            raise sensing.press_down(
+                ["top-left"],
+                f"blank paper round the square reads {min(v for v in seen if v is not None)}-"
+                f"{max(v for v in seen if v is not None)}, like ink, where it read "
+                f"{'paper' if sq_paper is None else sq_paper} before the scan",
             )
         hy, hx = gy + dy, gx + dx
         level = sq("the square", "x", hy)(hx)
@@ -378,7 +377,7 @@ def survey(
         found = (across, hy, down)
         break
     if found is None:
-        raise missing("square", (gy, gx), SQUARE_HUNT + half)
+        raise missing("top-left", "square", (gy, gx), SQUARE_HUNT + half)
     cx, row, cy = found
     left_edge, top_edge = (cx - half, row), (cx, cy - half)
 
@@ -439,7 +438,7 @@ def survey(
                 col, row = up[0] + sx * along, up[1] - sy * along
                 lv = level(mark, col, row, within)
                 if lv is None:
-                    raise missing(f"{mark} L's level leg", (row, col), within)
+                    raise missing(mark, f"{mark} L's level leg", (row, col), within)
                 return up, lv
             lv = level(mark, lx, ly, r)
             if lv is None:
@@ -447,9 +446,9 @@ def survey(
             row, col = lv[1] + sy * along, lv[0] - sx * along
             up = upright(mark, row, col, within)
             if up is None:
-                raise missing(f"{mark} L's upright leg", (row, col), within)
+                raise missing(mark, f"{mark} L's upright leg", (row, col), within)
             return up, lv
-        raise missing(f"{mark} L", (uy, ux), LOST_REACH)
+        raise missing(mark, f"{mark} L", (uy, ux), LOST_REACH)
 
     ey, ex = expect(x0, y0 + frame.height - along)
     upright_bl, level_bl = ell("bottom-left", True, TILT_REACH)
@@ -479,7 +478,9 @@ def survey(
     flaw = judge(fit, scale, limits)
     if flaw:
         raise CutError(
-            f"the marks the sensor found don't fit together: {flaw}, so one of them was misread. Nothing "
-            "was cut; cut-proxies --diagnose shows what the sensor sees at each mark"
+            "The marks the sensor found don't line up, so it misread one. Nothing was cut.\n"
+            "Check the sheet lies flat and the marks are clean, then try again.",
+            f"the marks the sensor found don't fit together: {flaw}; cut-proxies --diagnose shows what the "
+            "sensor sees at each mark",
         )
     return fit

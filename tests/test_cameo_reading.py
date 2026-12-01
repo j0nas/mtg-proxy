@@ -50,8 +50,8 @@ def run(sheet, at=(3.0, 3.0), firmware=None):
         def __call__(self, event, **fields):
             record.append((event, fields))
 
-        def say(self, message):
-            record.append(("say", {"message": message}))
+        def say(self, message, detail=None, warn=False):
+            record.append(("say", {"message": message if not detail else f"{message} | {detail}"}))
 
     j = job(at)
     driver.cut(j, sheet, Log(None), [driver.default_start(j.frame)], check=True)
@@ -148,8 +148,9 @@ def test_a_reading_sends_the_head_left_of_the_point_by_the_sensors_offset_and_g9
     sensor.sense(10.0, 8.0)
     y, x = 10.0 * reading.G9_ALONG, (8.0 - reading.SENSOR_RIGHT) * reading.G9_ACROSS
     assert bytes(sheet.sent).startswith(f"g9,{protocol.su(y)},{protocol.su(x)}\x03".encode())
-    with pytest.raises(session.CutError, match=r"past the 17\.5 mm it may"):
+    with pytest.raises(session.CutError, match=r"too far left for the sensor") as e:
         sensor.sense(10.0, 1.0)  # the head would go 18.2 mm left of the mat's zero
+    assert "past the 17.5 mm it may" in e.value.detail
 
 
 @pytest.mark.parametrize("off", [(0.0, 0.0), (2.0, 1.5), (-1.5, 0.0), (0.5, -2.0)])
@@ -176,8 +177,9 @@ def test_a_sheet_lying_further_off_is_hunted_and_measured(off):
 
 def test_no_square_anywhere_near_stops_before_the_scan():
     sheet = A2Sheet(at=(15.0, 15.0))
-    with pytest.raises(session.CutError, match=r"no square at 10\.5 mm down"):
+    with pytest.raises(session.CutError, match=r"Couldn't find the sheet's top-left square") as e:
         run(sheet)
+    assert "no square at 10.5 mm down" in e.value.detail
     assert b"TB123" not in sheet.sent and sheet.light is False
 
 
@@ -186,8 +188,9 @@ def test_blank_paper_that_reads_like_ink_beside_a_mark_is_a_sheet_lifting():
     # reference's level stops the cut, as TB63's ink-like blank paper did.
     f = FRAME
     sheet = A2Sheet(dark=lambda x, y: abs(x - (f.inset + f.width - 3)) < 1.5 and abs(y - (f.top + 3)) < 1.5)
-    with pytest.raises(session.CutError, match=r"lifts off the mat at its top-right corner.*reads 140"):
+    with pytest.raises(session.CutError, match=r"lifts off the mat at its top-right corner") as e:
         run(sheet)
+    assert "reads 140" in e.value.detail
     assert b"TB123" not in sheet.sent and sheet.light is False
 
 
@@ -207,7 +210,8 @@ def test_another_firmware_keeps_tb63_and_says_so_without_opening_the_debug_set()
     record = run(sheet)
     assert b"FPGRFCC1" not in sheet.sent and b"a2" not in sheet.sent and cut_once(sheet)
     assert any(
-        m.startswith("WARNING: the sensor's fast reading is only verified on firmware V1.04")
+        m.startswith("This Cameo firmware is new to the sensor's fast reading")
+        and "the fast reading is only verified on firmware V1.04" in m
         for m in said(record)
     )
     assert not lower(bytes(sheet.sent))

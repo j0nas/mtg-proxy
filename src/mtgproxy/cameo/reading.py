@@ -51,9 +51,10 @@ class DebugSensor:
     @classmethod
     def open(cls, s: Session, firmware: str) -> DebugSensor | None:
         if p.DEBUG_FIRMWARE not in firmware:
-            s.log.say(
-                f"WARNING: the sensor's fast reading is only verified on firmware {p.DEBUG_FIRMWARE}, this is "
-                f"{firmware!r}: using the slow one (TB63), the checks take minutes longer"
+            s.log.warn(
+                "This Cameo firmware is new to the sensor's fast reading: using the slow one, so the mark "
+                "checks take minutes longer",
+                f"the fast reading is only verified on firmware {p.DEBUG_FIRMWARE}, this is {firmware!r}: TB63",
             )
             return None
         sensor = cls(s)
@@ -62,9 +63,10 @@ class DebugSensor:
         level = p.number(s.query(p.debug(p.SENSOR_READ), timeout=3))
         if level is None:
             sensor.off()
-            s.log.say(
-                "WARNING: the Cameo's fast sensor reading (a2) didn't answer with a number: using the slow "
-                "one (TB63), the checks take minutes longer"
+            s.log.warn(
+                "The Cameo's fast sensor reading didn't answer: using the slow one, so the mark checks take "
+                "minutes longer",
+                "the fast reading (a2) didn't answer with a number: TB63",
             )
             return None
         s.log("a2_open", level=level, firmware=firmware)
@@ -88,8 +90,10 @@ class DebugSensor:
         head = x_mm - SENSOR_RIGHT
         if head < HEAD_LEFT_LIMIT:
             raise CutError(
+                "The sheet lies too far left for the sensor to reach its left marks. Nothing was cut.\n"
+                "Put the paper a few millimetres further right on the mat, reload and try again.",
                 f"the sensor can't reach {x_mm:g} mm in on the mat: its head would go {-head:.1f} mm left of "
-                f"the mat's zero, past the {-HEAD_LEFT_LIMIT:g} mm it may. Put the paper further right"
+                f"the mat's zero, past the {-HEAD_LEFT_LIMIT:g} mm it may",
             )
         self.s.send_debug(p.head_to(y_mm * G9_ALONG, head * G9_ACROSS))
         self.s.wait_ready(30, poll=0.05)

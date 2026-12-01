@@ -3,6 +3,7 @@
 finds, misses or misreads the marks as told, and every cut is checked where it lands on the page."""
 
 import math
+import re
 from dataclasses import replace
 
 import pytest
@@ -122,8 +123,8 @@ def record():
         def __call__(self, event, **fields):
             out.append((event, fields))
 
-        def say(self, message):
-            out.append(("say", {"message": message}))
+        def say(self, message, detail=None, warn=False):
+            out.append(("say", {"message": message if not detail else f"{message} | {detail}"}))
 
     return out, Log(None)
 
@@ -178,7 +179,10 @@ def test_a_turned_sheet_the_scan_misses_is_found_by_the_sensor_and_cut_on_the_li
     events = cut(mat)
     (fit,) = [f for e, f in events if e == "surveyed"]
     assert fit["turn"] == pytest.approx(turn, abs=0.03)
-    assert any(m.startswith("the sensor found every mark") for m in said(events))
+    assert any(
+        m.startswith("Marks found with the sensor;") and "the sensor found every mark" in m
+        for m in said(events)
+    )
     landed(mat, 0.15)
 
 
@@ -186,7 +190,11 @@ def test_a_frame_the_check_disagrees_with_is_surveyed_through_and_cut_on_the_lin
     # The scan takes the bottom-left card's corner for the bottom-left L, 5.6 mm above it.
     mat = Mat(turn=0.4, scan="misread")
     events = cut(mat)
-    assert any(m.startswith("check: bottom-left") for m in said(events))
+    assert any(
+        m.startswith("The marks don't read where the Cameo's scan put them")
+        and "bottom-left" in m.partition(" | ")[2]
+        for m in said(events)
+    )
     assert any(e == "surveyed" for e, _ in events)
     landed(mat, 0.15)
 
@@ -194,8 +202,9 @@ def test_a_frame_the_check_disagrees_with_is_surveyed_through_and_cut_on_the_lin
 def test_a_mark_the_sensor_cant_find_stops_before_anything_is_cut():
     mat = Mat(scan="missed")
     mat.boxes = [b for b in mat.boxes if not (b[0] < 10 and b[1] > 270)]  # no bottom-left L at all
-    with pytest.raises(session.CutError, match="found no bottom-left L within 7 mm"):
+    with pytest.raises(session.CutError, match="Couldn't find the bottom-left mark") as e:
         cut(mat)
+    assert "found no bottom-left L within 7 mm" in e.value.detail
     assert not mat.drawn
 
 
@@ -260,10 +269,9 @@ def test_a_square_whose_paper_no_longer_reads_as_paper_stops_in_a_few_readings()
         n.append((y, x))
         return 255 if abs(x - 6) < 2.5 and abs(y - 11.5) < 2.5 else 210
 
-    with pytest.raises(
-        session.CutError, match=r"lifts off the mat at its top-left corner .*where it read 135"
-    ):
+    with pytest.raises(session.CutError, match=r"lifts off the mat at its top-left corner") as e:
         survey.survey(FRAME, read, lambda x, y: (y, x), session.SessionLog(None), lambda mark: 135)
+    assert "where it read 135" in e.value.detail
     assert len(n) <= survey.BLIND + 2 * survey.SQUARE_HALVINGS + 2
 
 
@@ -315,7 +323,11 @@ def test_the_sensor_registers_a_straight_sheet_without_a_scan_and_cuts_on_the_li
     (fit,) = [f for e, f in events if e == "sensor_fit"]
     assert (fit["width"], fit["height"]) == (pytest.approx(203, abs=0.1), pytest.approx(279, abs=0.1))
     assert fit["turn"] == pytest.approx(0.0, abs=0.03) and fit["readings"] < 140
-    assert "check: every mark reads where the sensor put it (17 readings)" in said(events)
+    assert any(
+        m.startswith("Marks found and checked; the sheet lies square")
+        and m.endswith("every mark reads where the sensor put it (17 readings)")
+        for m in said(events)
+    )
     landed(mat, 0.15)
     out = bytes(mat.sent)
     assert out.rindex(b"a4") < out.index(b"D")  # the light off and the scan's level back before the cut
@@ -340,9 +352,10 @@ def test_a_leg_read_off_where_the_others_put_it_is_refused_with_nothing_cut():
         for x0, y0, x1, y1 in mat.boxes
     ]
     with pytest.raises(
-        session.CutError, match=r"don't fit together: its left edge comes out .*° off square.*Nothing was cut"
-    ):
+        session.CutError, match=r"(?s)don't line up, so it misread one\. Nothing was cut"
+    ) as e:
         cut_by_sensor(mat)
+    assert re.search(r"don't fit together: its left edge comes out .*° off square", e.value.detail)
     assert not mat.drawn and mat.light is False
 
 
@@ -351,8 +364,9 @@ def test_a_sheet_with_a_leg_missing_stops_in_plain_words():
     mat.boxes = [
         b for b in mat.boxes if not (b[0] > 200 and b[1] < 20 and b[3] - b[1] > 3)
     ]  # top-right upright leg
-    with pytest.raises(session.CutError, match=r"found no top-right L's upright leg within"):
+    with pytest.raises(session.CutError, match=r"Couldn't find the top-right mark") as e:
         cut_by_sensor(mat)
+    assert "found no top-right L's upright leg within" in e.value.detail
     assert not mat.drawn
 
 
@@ -360,6 +374,8 @@ def test_the_sensor_mode_without_the_debug_sensor_says_so_before_reading_anythin
     mat = Mat()  # answers no a2
     _, log = record()
     j = card_job()
-    with pytest.raises(session.CutError, match="--register sensor needs the Cameo's debug sensor"):
+    with pytest.raises(
+        session.CutError, match=r"debug sensor isn't answering, and --register sensor needs it"
+    ):
         driver.cut(j, mat, log, [driver.default_start(j.frame)], check=True, register="sensor")
     assert b"TB63" not in mat.sent and not mat.drawn

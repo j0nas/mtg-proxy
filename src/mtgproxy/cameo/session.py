@@ -29,7 +29,13 @@ if TYPE_CHECKING:
 
 
 class CutError(Exception):
-    pass
+    """A job stopped. The message is the operator's, in plain words: what happened, then on the lines
+    after it what to do. ``detail`` holds the readings and positions behind it, for the session log
+    (and ``cut --verbose``)."""
+
+    def __init__(self, msg: str, detail: str | None = None):
+        super().__init__(msg)
+        self.detail = detail
 
 
 SCAN_TIMEOUT_S = 90.0  # a whole scan, the firmware's own second try included (28 s on 2026-10-25)
@@ -168,8 +174,8 @@ def check_bounds(job: Job) -> tuple[float, float, float, float]:
     px0, py0, px1, py1 = bbox(every.lines)
     if px0 < 0 or py0 < 0 or px1 > f.page_w or py1 > f.page_h:
         raise CutError(
-            f"the cut runs off the {f.page_w:g} x {f.page_h:g} mm page "
-            f"(it spans x {px0:.2f}..{px1:.2f}, y {py0:.2f}..{py1:.2f} mm)"
+            f"The cut runs off the {f.page_w:g} x {f.page_h:g} mm page. Nothing was cut.",
+            f"it spans x {px0:.2f}..{px1:.2f}, y {py0:.2f}..{py1:.2f} mm",
         )
     return x0, y0, x1, y1
 
@@ -210,9 +216,11 @@ def cut_commands(job: Job) -> list[str]:
 
 
 class SessionLog:
-    """JSON lines with a timestamp per event: the record of what the machine actually did."""
+    """JSON lines with a timestamp per event: the record of what the machine actually did. ``echo``
+    shows the operator what ``say`` and ``warn`` tell them (``tell.line``: the text, ``warn=``,
+    ``detail=``)."""
 
-    def __init__(self, path: Path | None, echo: Callable[[str], None] | None = None):
+    def __init__(self, path: Path | None, echo: Callable[..., None] | None = None):
         self.t0 = time.monotonic()
         self.fh = path.open("w") if path else None
         self.echo = echo
@@ -225,10 +233,16 @@ class SessionLog:
             self.fh.write(json.dumps(rec) + "\n")
             self.fh.flush()
 
-    def say(self, msg: str) -> None:
-        self("note", msg=msg)
+    def say(self, msg: str, detail: str | None = None, warn: bool = False) -> None:
+        """Tell the operator ``msg``, a step in plain words; ``detail``, the numbers behind it, goes to
+        the log with it (and the terminal under ``--verbose``)."""
+        self("note", msg=msg, **({"detail": detail} if detail else {}), **({"warn": True} if warn else {}))
         if self.echo:
-            self.echo(msg)
+            self.echo(msg, warn=warn, detail=detail)
+
+    def warn(self, msg: str, detail: str | None = None) -> None:
+        """``say`` for something the operator may want to act on."""
+        self.say(msg, detail, warn=True)
 
     def note(self, msg: str) -> None:
         """A note for the log alone, not the terminal: where the sheet was found, which varies by a
@@ -284,7 +298,7 @@ class Session:
                     return s
             elif s == "paused":
                 if not told:
-                    self.log.say("paused on the Cameo: press its pause button again to carry on")
+                    self.log.warn("Paused on the Cameo: press its pause button again to carry on")
                     told = True
                 end = time.monotonic() + timeout
             elif s != "moving" or time.monotonic() > end:
@@ -299,9 +313,11 @@ class Session:
         self.log("version", version=v)
         s = self.status()
         if s == "unloaded":
-            raise CutError("no mat loaded: load it (the Cameo's load button), then rerun")
+            raise CutError("No mat loaded.\nLoad it with the Cameo's load button, then try again.")
         if s != "ready":
-            raise CutError(f"the Cameo isn't ready (status {s}); wait for it to finish, or power-cycle it")
+            raise CutError(
+                f"The Cameo isn't ready (it says {s}).\nWait for it to finish, or switch it off and on."
+            )
         return v
 
     def prepare(self) -> None:
@@ -353,23 +369,27 @@ class Session:
                     # frame away and still answers "found". 2026-11-11: 24 s against 11-12 s, and the
                     # top-right L registered too far out.
                     self.log("slow_scan", seconds=round(took, 2), usual=USUAL_SCAN_S)
-                    self.log.say(
-                        f"WARNING: the scan took {took:.0f} s, not the usual {USUAL_SCAN_S}: the firmware retried it, "
-                        "and a retried scan has registered the far marks off the paper before. The marks are "
-                        "checked closely"
+                    self.log.warn(
+                        "The Cameo had to scan twice, and a second scan has put the far marks off the paper "
+                        "before: the marks get a closer check",
+                        f"the scan took {took:.0f} s, not the usual {USUAL_SCAN_S}: the firmware retried it",
                     )
-                self.log.say(f"marks found in {took:.0f} s (scan start {top:g}, {left:g} mm)")
+                self.log.say(
+                    "The Cameo's scan found the marks", f"in {took:.0f} s, scan start {top:g}, {left:g} mm"
+                )
                 return top, left
-            self.log.say(
-                f"scan {n}/{len(starts)} from ({top:g}, {left:g}) mm: {result or 'no reply'} after {took:.0f} s"
+            self.log.warn(
+                f"The Cameo's scan missed the marks (try {n} of {len(starts)})",
+                f"from ({top:g}, {left:g}) mm: {result or 'no reply'} after {took:.0f} s",
             )
             self.wait_ready(60)
         top, left = starts[0]
         raise CutError(
-            f"the Cameo couldn't find the marks from {len(starts)} scan start(s), the first at "
-            f"({top:g}, {left:g}) mm. Check: printed at 100 %, the paper's top-left corner "
-            f"{frame.placed()}, nothing printed within 6 mm of a mark, no glare. Or pass --scan-start "
-            "TOP,LEFT (mm from the origin: about 2 mm below the square's top edge, a few mm left of it)."
+            "The Cameo's scan couldn't find the marks. Nothing was cut.\n"
+            f"Check the sheet was printed at 100 %, its top-left corner lies {frame.placed()} corner, and nothing "
+            "is printed within 6 mm of a mark.",
+            f"{len(starts)} scan start(s), the first at ({top:g}, {left:g}) mm; --scan-start TOP,LEFT (mm "
+            "from the origin: about 2 mm below the square's top edge, a few mm left of it) starts elsewhere",
         )
 
     def cut(self, job: Job) -> None:
@@ -387,7 +407,9 @@ class Session:
             self.t.write(data[i:end])
             state = self.wait_ready(CHUNK_TIMEOUT_S, poll=0.05)
             if state != "ready":
-                raise CutError(f"the Cameo stopped mid-cut (status {state})")
+                raise CutError(
+                    f"The Cameo stopped in the middle of the cut (it says {state}): part of the sheet is cut."
+                )
             i = end
         self.log("cut_done", bytes=len(data))
 
@@ -406,16 +428,14 @@ class Session:
             self.setup(b, job.frame, low)
             self.cut(replace(job, lines=job.scores))
             self.log.say(
-                f"scored {len(job.scores)} line(s) at force {b.force}, speed {b.speed}, depth {b.depth}; "
-                "cutting now"
+                f"Scored {len(job.scores)} fold line(s)", f"force {b.force}, speed {b.speed}, depth {b.depth}"
             )
             self.setup(job.blade, job.frame, low)
             if between:
                 between()
         for n in range(1, job.repeat + 1):
+            self.log.say("Cutting" if job.repeat == 1 else f"Cutting, pass {n} of {job.repeat}")
             self.cut(job)
-            if job.repeat > 1:
-                self.log.say(f"pass {n} of {job.repeat} done")
 
     def finish(self) -> None:
         """Return to the origin (never move it). Safe to call after an error."""

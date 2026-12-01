@@ -156,11 +156,13 @@ def test_the_lifted_betor_corner_stops_before_the_scan_naming_its_corners():
     # the square (its diagnose read 201-255 all round it) and on the bottom-left L's own leg. Read
     # where the placement finds the sheet, the square's point is 3 mm above its middle.
     stop = flatness(255, 97, 99, 255).stop()
-    assert stop is not None and stop.startswith(
-        "the sheet lifts off the mat at its top-left and bottom-left corners (blank paper 3 mm above the "
-        "square reads 255 and inside the bottom-left L 255, like ink; mid-top: 97). Press them down"
+    assert stop is not None and str(stop).startswith(
+        "The sheet lifts off the mat at its top-left and bottom-left corners. Nothing was cut.\nPress them down"
     )
-    assert "retack the mat or use its other side" in stop
+    assert stop.detail == (
+        "blank paper 3 mm above the square reads 255 and inside the bottom-left L 255, like ink; mid-top: 97"
+    )
+    assert "re-tack the mat or use its other side" in str(stop)
 
 
 # --- before the scan: the square's right and bottom edges (driver.locate) ---------------------------
@@ -218,9 +220,9 @@ def test_paper_beside_the_square_that_reads_like_its_ink_stops_before_the_scan()
     with pytest.raises(session.CutError) as e:
         locate(Sheet((0.4, -0.3), beside=250))
     assert str(e.value).startswith(
-        "the sheet lifts off the mat at its top-left corner (blank paper 6 mm right of the square's middle "
-        "reads 250, like its ink (255)). Press it down onto the mat"
+        "The sheet lifts off the mat at its top-left corner. Nothing was cut.\nPress it down onto the mat"
     )
+    assert e.value.detail == "blank paper 6 mm right of the square's middle reads 250, like its ink (255)"
 
 
 def test_dark_paper_round_the_square_is_measured_through_or_stops_before_the_scan():

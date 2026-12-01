@@ -16,7 +16,20 @@ import typer
 from click.core import ParameterSource
 from click.exceptions import NoArgsIsHelpError
 
-from . import __version__, build, cutmenu, cutting, engine, layout, local, manifest, notes, printing, trim
+from . import (
+    __version__,
+    build,
+    cutmenu,
+    cutting,
+    engine,
+    layout,
+    local,
+    manifest,
+    notes,
+    printing,
+    tell,
+    trim,
+)
 from . import backlog as backlog_mod
 from .backlog import Backlog, BacklogError, Entry
 from .cache import ImageCache
@@ -314,7 +327,9 @@ def _fresh(allow_stale: bool) -> None:
     from . import freshness
 
     try:
-        freshness.ensure_fresh(lambda m: typer.echo(f"mtg-proxy: {m}", err=True), allow_stale)
+        freshness.ensure_fresh(
+            lambda m: typer.secho(f"mtg-proxy: {m}", err=True, dim=not m.startswith("WARNING")), allow_stale
+        )
     except freshness.StaleError as e:
         fail(str(e))
 
@@ -545,6 +560,14 @@ def cut(
             "0,0 with --preset paper",
         ),
     ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose",
+            "-v",
+            help="show the readings, positions and settings behind each line, as the session log has them",
+        ),
+    ] = False,
     allow_stale: Annotated[
         bool,
         typer.Option(
@@ -619,9 +642,11 @@ def cut_flow(
     proof_cross: bool | None = None,
     scan_start: list[str] | None = None,
     paper_at: str | None = None,
+    verbose: bool = False,
 ) -> None:
     """Cut a sheet and then watch the mat for the next, as `cut` does once its menu is answered. The
     defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit."""
+    tell.verbose = verbose
     info: RunInfo | None = None
     sidecar = None if plain else find_sidecar(run)
     if sidecar is not None:
@@ -631,7 +656,7 @@ def cut_flow(
                 f"{info.name} was printed with {info.registration}-mark registration ({sidecar}). "
                 "4-mark sheets are no longer supported: rebuild and reprint"
             )
-        typer.echo(f"cut-proxies: using {sidecar} ({info.name})")
+        tell.detail(f"run.json: {sidecar}")
         if proof and not info.proof_targets and not proof_target:
             fail(
                 f"{info.name} was printed before its sheets carried proof targets ({sidecar}): rebuild and "
@@ -640,11 +665,11 @@ def cut_flow(
     elif run is not None:
         fail(f"no run.json at {run}")
     elif not plain:
-        typer.echo("cut-proxies: no run.json in the current directory — using flags/defaults", err=True)
+        tell.line("No run.json here: cutting a plain 3x3 sheet with the default settings", warn=True)
     if preset is None:
         preset = cutting.preset_for(info.paper if info else None)
         if info and info.paper:
-            typer.echo(f"cut-proxies: preset {preset}, for the sheet's {info.paper} paper")
+            tell.detail(f"preset {preset}, for the sheet's {info.paper} paper")
     blade = cutting.PRESETS[preset]
     force, speed, depth = (blade.force if force is None else force, blade.speed if speed is None else speed,
                            blade.depth if depth is None else depth)  # fmt: skip
@@ -675,12 +700,13 @@ def cut_flow(
         fail(str(e))
     job, sheet = o, 1
     while True:
+        o.sheet = sheet
         try:
             rc = cutting.run_cut(o)
         except cutting.CutError as e:
+            tell.failed(str(e), e.detail, e.log)
             if not _at_terminal():
-                fail(str(e))
-            typer.echo(f"error: {e}", err=True)
+                raise typer.Exit(1) from None
             if cutmenu.after_error(sheet) == "retry":
                 continue
             raise typer.Exit(1) from None
@@ -711,20 +737,17 @@ COUNTDOWN_S = 5  # between the mat coming back in and the next sheet's scan
 def _await_next_sheet(o: cutting.CutOptions, sheet: int) -> str:
     """Watch the mat after a sheet: "next" once it went out and came back and the countdown ran
     out, "menu" when the operator pressed Enter or the mat can't be watched."""
-    typer.echo(
-        f"cut-proxies: sheet {sheet} done. Unload, load the next sheet and it starts by itself. "
-        "Enter: menu (one more pass, done). Ctrl-C: stop."
-    )
+    typer.echo()
+    typer.echo("Unload, load the next sheet and it starts by itself.")
+    typer.secho("Enter: menu (one more pass, done) · Ctrl-C: stop", dim=True)
     try:
         if not cutting.wait_for_next_sheet(o, _enter_within):
             return "menu"
     except cutting.CutError as e:
-        typer.echo(f"cut-proxies: {e}; choose from the menu", err=True)
+        tell.line(f"{e}: choose from the menu", warn=True, detail=e.detail)
         return "menu"
     for left in range(COUNTDOWN_S, 0, -1):
-        typer.echo(
-            f"\rcut-proxies: mat loaded: sheet {sheet + 1} starts in {left} s (Enter: menu) ", nl=False
-        )
+        typer.echo(f"\rMat loaded: sheet {sheet + 1} starts in {left} s (Enter: menu) ", nl=False)
         if _enter_within(1.0):
             typer.echo()
             return "menu"

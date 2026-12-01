@@ -79,8 +79,8 @@ def run(sheet, at=(3.0, 3.0)):
         def __call__(self, event, **fields):
             record.append((event, fields))
 
-        def say(self, message):
-            record.append(("say", {"message": message}))
+        def say(self, message, detail=None, warn=False):
+            record.append(("say", {"message": message if not detail else f"{message} | {detail}"}))
 
     j = job(at)
     driver.cut(j, sheet, Log(None), [driver.default_start(j.frame)], check=True)
@@ -164,14 +164,20 @@ def test_the_scan_starts_where_the_square_was_found():
     (located,) = [f for e, f in record if e == "located"]
     right, down = located["paper_at"]
     top, left = driver.default_start(FRAME)
-    scans = [m["message"] for e, m in record if e == "say" and m["message"].startswith("marks found")]
-    assert scans == [f"marks found in 0 s (scan start {top + down:g}, {left + right:g} mm)"]
+    scans = [
+        m["message"] for e, m in record if e == "say" and m["message"].startswith("The Cameo's scan found")
+    ]
+    assert scans == [
+        f"The Cameo's scan found the marks | in 0 s, scan start {top + down:g}, {left + right:g} mm"
+    ]
 
 
 def test_no_square_anywhere_near_stops_before_the_scan():
     sheet = Sheet(at=(15.0, 15.0))
-    with pytest.raises(session.CutError, match=r"no square at 10\.5 mm down, 10\.5 mm in on the mat"):
+    with pytest.raises(session.CutError, match=r"Couldn't find the sheet's top-left square on the mat") as e:
         run(sheet)
+    assert "Nothing was cut." in str(e.value)
+    assert "no square at 10.5 mm down, 10.5 mm in on the mat" in e.value.detail
     assert b"TB123" not in sheet.sent
 
 
@@ -246,7 +252,7 @@ def scan_starts(record) -> list[list[float]]:
     """Each scan's start (top, left) mm, from its message."""
     out = []
     for m in said(record):
-        if m.startswith("marks found") or m.startswith("scan "):
+        if m.startswith("The Cameo's scan found") or m.startswith("The Cameo's scan missed"):
             at = m.split("scan start ")[1] if "scan start" in m else m.split(" from (")[1]
             out.append([float(v) for v in at.split(")")[0].removesuffix(" mm").split(", ")])
     return out
@@ -282,7 +288,7 @@ def test_a_scan_that_finds_nothing_is_followed_by_the_sensor_finding_the_marks_w
 def test_a_sheet_the_scan_never_finds_is_cut_through_what_the_sensor_finds():
     sheet = FussySheet(finds=False)
     record = run(sheet)
-    assert any(m.startswith("the sensor found every mark") for m in said(record))
+    assert any(m.startswith("Marks found with the sensor;") for m in said(record))
     assert sheet.sent.count(b"TB123") == 1 and b"TB122" not in sheet.sent
     assert b"D" in sheet.sent.replace(b"TB", b"")
 
@@ -325,10 +331,13 @@ def test_a_sheet_lifting_by_the_square_stops_after_one_scan_and_says_so():
     with pytest.raises(session.CutError) as e:
         run(sheet)
     assert str(e.value) == (
-        "the sheet lifts off the mat at its top-left corner (blank paper beside the square reads 235 to its "
-        "left, 235 to its right, 235 above it and 235 below it, against 130 in the middle of the top "
-        "margin). Press it down onto the mat, the mat on a table; if it won't stay down, retack the mat or "
-        "use its other side. Reload and rerun: nothing was cut"
+        "The sheet lifts off the mat at its top-left corner. Nothing was cut.\n"
+        "Press it down onto the mat, with the mat on a table; if it won't stay down, re-tack the mat or "
+        "use its other side. Reload and try again."
+    )
+    assert e.value.detail.startswith(
+        "blank paper beside the square reads 235 to its left, 235 to its right, 235 above it and 235 below "
+        "it, against 130 in the middle of the top margin"
     )
     assert sheet.sent.count(b"TB123") == 1 and b"D" not in sheet.sent.replace(b"TB", b"")
 
@@ -352,15 +361,16 @@ def test_legs_that_read_ink_with_ink_either_side_stop_the_cut_before_the_blade_g
     said_ = []
 
     class Log(session.SessionLog):
-        def say(self, message):
-            said_.append(message)
+        def say(self, message, detail=None, warn=False):
+            said_.append(message if not detail else f"{message} | {detail}")
 
     j = job()
-    with pytest.raises(session.CutError, match=r"found no top-right L within 7 mm.*nothing was cut"):
+    with pytest.raises(session.CutError, match=r"Couldn't find the top-right mark\. Nothing was cut\.") as e:
         driver.cut(j, sheet, Log(None), [driver.default_start(j.frame)], check=True)
+    assert "found no top-right L within 7 mm" in e.value.detail
     assert any(
-        m.startswith("check: top-right, right of the vertical leg: read 255 (ink) where paper should be")
-        for m in said_
+        "top-right, right of the vertical leg: read 255 (ink) where paper should be" in m
+        for m in [*said_, e.value.detail]
     )
     assert b"D" not in sheet.sent.replace(b"TB", b"")
 
@@ -376,10 +386,14 @@ def test_a_scan_that_took_its_retry_is_logged_with_its_duration(monkeypatch):
         def __call__(self, event, **fields):
             events.append((event, fields))
 
-        def say(self, message):
-            said_.append(message)
+        def say(self, message, detail=None, warn=False):
+            said_.append(message if not detail else f"{message} | {detail}")
 
     s = session.Session(sheet, Log(None))
     s.register(FRAME, [(8.0, 1.0)])
     assert ("slow_scan", {"seconds": 24.0, "usual": "11-12 s"}) in events
-    assert any(m.startswith("WARNING: the scan took 24 s, not the usual 11-12 s") for m in said_)
+    assert any(
+        m.startswith("The Cameo had to scan twice")
+        and m.endswith("the scan took 24 s, not the usual 11-12 s: the firmware retried it")
+        for m in said_
+    )
