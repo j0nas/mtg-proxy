@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,7 @@ from mtgproxy import decks
 from mtgproxy.decks import (
     DeckError,
     archidekt_entries,
+    edhland_entries,
     fetch_deck,
     match_source,
     moxfield_entries,
@@ -111,3 +114,51 @@ def test_fetch_deck_errors(monkeypatch, moxfield_json):
     monkeypatch.setattr(decks, "fetch_json", gone)
     with pytest.raises(DeckError, match="private decks"):
         fetch_deck("https://moxfield.com/decks/nope")
+
+
+# --- edh.land share links (payloads from tests/fixtures/lzstring.json) -------
+LZ = json.loads((Path(__file__).parent / "fixtures" / "lzstring.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        (f"https://edh.land/#d={LZ['small']}", ("edh.land", LZ["small"])),
+        (f"edh.land/#d={LZ['small']}", ("edh.land", LZ["small"])),
+        (f"https://edh.land/#import={LZ['small']}", None),
+        (f"http://localhost:5173/#d={LZ['small']}", None),
+    ],
+)
+def test_match_edhland_link(ref, expected):
+    got = match_source(ref)
+    assert (got and (got[0].name, got[1])) == expected
+
+
+def test_edhland_link_reads_without_network(monkeypatch):
+    def no_network(*args, **kwargs):
+        raise AssertionError("an edh.land link needs no fetch")
+
+    monkeypatch.setattr(decks, "fetch_json", no_network)
+    d = fetch_deck(f"https://edh.land/#d={LZ['small']}")
+    assert (d.source, d.name, d.board) == ("edh.land", "Lim-Dûl 🧟 test", "main")
+    # The commander, the cards by front-face name, basics counted, a basic at 0 left out.
+    assert d.lines == ["1 Delver of Secrets", "1 Lim-Dûl the Necromancer", "1 Æther Vial", "3 Swamp"]
+
+
+def test_edhland_partner_and_a_whole_deck():
+    deck = decks.edhland_payload(LZ["big"])
+    assert deck["name"] == "Krenko, Mob Boss"  # a link with no name: the commander's
+    e = edhland_entries(deck, "main")
+    assert len(e.lines) == 123 and "25 Mountain" in e.lines
+    assert "1 Krenko, Mob Boss" in e.lines and "1 Tymna the Weaver" in e.lines
+
+
+def test_edhland_errors():
+    with pytest.raises(
+        DeckError, match="board 'side' of 'Lim-Dûl 🧟 test' is empty \\(non-empty boards: main\\)"
+    ):
+        fetch_deck(f"https://edh.land/#d={LZ['small']}", "side")
+    with pytest.raises(DeckError, match=r"doesn't hold a deck.*single quotes"):
+        fetch_deck(f"https://edh.land/#d={LZ['small'][:40]}")
+    with pytest.raises(DeckError, match=r"newer edh\.land"):
+        fetch_deck(f"https://edh.land/#d={LZ['v2']}")

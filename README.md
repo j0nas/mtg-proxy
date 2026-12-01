@@ -35,7 +35,7 @@ too, unless you are standing in an older output folder (a deck folder, or the fo
 they use instead. `--run` takes a run's folder name: `mtg-proxy cut --run mydeck`.
 
 ```
-src/mtgproxy/          engine.py (in-process engine), build.py (pipeline), decks.py (Moxfield/Archidekt),
+src/mtgproxy/          engine.py (in-process engine), build.py (pipeline), decks.py (Moxfield/Archidekt/edh.land),
                        local.py (--images), fill.py (--fill),
                        layout.py (the sheet layout, cut SVG), cutting.py (mtg-proxy cut), cameo/ (the Cameo driver)
 data/cut_offset.json   the machine's cut offset in mm, applied to every cut
@@ -101,6 +101,7 @@ mtg-proxy make decks/mydeck.txt                    # MTGA format, A4, nine to a 
 mtg-proxy make decks/mydeck.txt -f moxfield        # also mtgo, archidekt, deckstats, simple
 mtg-proxy make https://moxfield.com/decks/<id>     # straight from Moxfield
 mtg-proxy make https://archidekt.com/decks/<id>    # or Archidekt
+mtg-proxy make 'https://edh.land/#d=…'            # or an edh.land share link, in single quotes
 mtg-proxy make <deck-url> --board considering      # main | side | considering
 mtg-proxy make decks/mydeck.txt --basics           # include basic lands; skipped by default
 mtg-proxy make decks/mydeck.txt --images cards/    # your own card images where you have them
@@ -117,6 +118,12 @@ Moxfield and Archidekt URLs are read from the sites' JSON, saved as `<deck>/<dec
 the run continues from that file. Each line carries the printing chosen on the site, which the
 fetch honors. `--board considering` exists because Moxfield can't export its Considering board.
 Private decks are not reachable.
+
+An edh.land link (the deck panel's Share link) holds the whole deck in its hash, so nothing is
+fetched and it works for decks that were never signed in. Its lines carry names only, since
+edh.land has no printing picker, so each card gets the art a list without printings gets (fancy
+art by default, below). A link can hold a `$`, so give it to a shell in single quotes; double
+quotes expand it.
 
 Double-faced cards go to a separate `<deck>-duplex.pdf` with their real backs. Print it with
 manual duplex and cut it like any other sheet.

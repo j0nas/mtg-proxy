@@ -124,7 +124,7 @@ def main(
 @app.command(
     context_settings={"allow_extra_args": True},
     help=(
-        "Build ./<deck>/ from a decklist file or a Moxfield/Archidekt deck URL. "
+        "Build ./<deck>/ from a decklist file, a Moxfield/Archidekt deck URL or an edh.land share link. "
         "Anything after -- is passed to the engine's fetch.py (e.g. -- --prefer_set sld)."
     ),
 )

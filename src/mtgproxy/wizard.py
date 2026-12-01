@@ -91,7 +91,7 @@ def make() -> None:
     )
     deck = fill = None
     if "test" not in picked:
-        deck = _ask_deck("Deck URL (Moxfield, Archidekt) or decklist path:")
+        deck = _ask_deck("Deck URL (Moxfield, Archidekt, edh.land share link) or decklist path:")
         if "fill" in picked:
             fill = _ask_deck("Fill with cards from which deck (URL or decklist path):")
     result = cli.build_and_report(

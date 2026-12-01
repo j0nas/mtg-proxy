@@ -1,20 +1,26 @@
-"""Fetch a deck from Moxfield or Archidekt as an MTGA-format decklist.
+"""Fetch a deck from Moxfield or Archidekt, or read an edh.land share link, as an
+MTGA-format decklist.
 
-Both sites expose the JSON their own front-ends load (unofficial but stable).
-Every emitted line carries the exact printing chosen on the site
+Moxfield and Archidekt expose the JSON their own front-ends load (unofficial but
+stable). Every line from them carries the exact printing chosen on the site
 (set + collector number) — the Scryfall fetch honors those over its
 --prefer_* art flags. Private decks are not reachable.
+
+An edh.land share link holds the whole deck in its hash, so nothing is fetched. Its
+lines carry names only: edh.land has no printing picker, so the fetch picks printings
+by its --prefer_* flags.
 
 Boards are unified across sources:
 
   main         the deck proper (Moxfield: commanders + companions + mainboard;
-               Archidekt: every card whose primary category is "included in deck")
+               Archidekt: every card whose primary category is "included in deck";
+               edh.land: the commander(s), the cards and the basics, its only board)
   side         Moxfield sideboard / Archidekt "Sideboard" category
   considering  Moxfield maybeboard ("Considering", which the site can't export) /
                Archidekt "Maybeboard" category
 
-The JSON→lines conversion is pure (``moxfield_entries`` / ``archidekt_entries``)
-so it can be tested against recorded fixtures without network.
+The JSON→lines conversion is pure (``moxfield_entries`` / ``archidekt_entries`` /
+``edhland_entries``) so it can be tested against recorded fixtures without network.
 """
 
 from __future__ import annotations
@@ -26,6 +32,8 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+
+from .lzstring import LZStringError, decompress_from_encoded_uri_component
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -126,12 +134,49 @@ def archidekt_entries(deck: dict, board: str) -> Entries:
     return Entries(sorted(lines, key=str.lower), sorted(seen - {"other"}))
 
 
+# --- edh.land ---------------------------------------------------------------
+# edh.land keeps decks in the browser, and its deck panel's "Share link" carries the whole
+# deck in the URL's hash: #d=<lz-string compressToEncodedURIComponent of a JSON payload>
+# (encodeShare in edh.land's src/lib/deckio.ts, in the formeriet workspace). The payload's
+# fields used here: n the deck's name, c and p the commander and partner as [name, id, slug],
+# k the cards as [name, id, slug, parent], b the basics as {name: count}. Names are front
+# faces, which Scryfall's exact-name lookup takes.
+EDHLAND_LINK = re.compile(r"edh\.land/[^#\s]*#d=([A-Za-z0-9+$-]+)")
+
+
+def edhland_payload(packed: str) -> dict:
+    """The deck a share link's #d= value packs, with its name under "name" like the sites'."""
+    try:
+        deck = json.loads(decompress_from_encoded_uri_component(packed))
+    except (LZStringError, ValueError) as e:
+        raise DeckError(
+            f"that edh.land link doesn't hold a deck ({e}). Copy it again with Share link, and in a"
+            " shell put it in single quotes: it can hold a $, which double quotes expand"
+        ) from e
+    if not isinstance(deck, dict) or deck.get("v") != 1 or not deck.get("c"):
+        raise DeckError("that edh.land link is from a newer edh.land than this reader knows")
+    return {**deck, "name": deck.get("n") or deck["c"][0]}
+
+
+def edhland_entries(deck: dict, board: str) -> Entries:
+    counts: dict[str, int] = {}
+    for card in [deck.get("c"), deck.get("p"), *deck.get("k", [])]:
+        if card and card[0]:
+            counts[card[0]] = counts.get(card[0], 0) + 1
+    for name, n in (deck.get("b") or {}).items():
+        if n > 0:
+            counts[name] = counts.get(name, 0) + n
+    lines = [format_line(n, name, "", "") for name, n in counts.items()] if board == "main" else []
+    return Entries(sorted(lines, key=str.lower), ["main"] if counts else [])
+
+
 # --- Sources ----------------------------------------------------------------
 @dataclass(frozen=True)
 class Source:
     name: str
     url_pattern: re.Pattern[str]
-    api: str
+    # The deck's JSON from its id (the site's API, or the link itself for edh.land).
+    load: Callable[[str], dict]
     entries: Callable[[dict, str], Entries]
     id_pattern: re.Pattern[str]
 
@@ -140,16 +185,23 @@ SOURCES = (
     Source(
         "moxfield",
         re.compile(r"moxfield\.com/decks/([A-Za-z0-9_-]+)"),
-        MOXFIELD_API,
+        lambda deck_id: fetch_json(MOXFIELD_API.format(deck_id)),
         moxfield_entries,
         re.compile(r"[A-Za-z0-9_-]+"),
     ),
     Source(
         "archidekt",
         re.compile(r"archidekt\.com/(?:api/)?decks/(\d+)"),
-        ARCHIDEKT_API,
+        lambda deck_id: fetch_json(ARCHIDEKT_API.format(deck_id)),
         archidekt_entries,
         re.compile(r"\d+"),
+    ),
+    Source(
+        "edh.land",
+        EDHLAND_LINK,
+        edhland_payload,
+        edhland_entries,
+        re.compile(r"[A-Za-z0-9+$-]+"),
     ),
 )
 
@@ -207,10 +259,10 @@ def fetch_deck(ref: str, board: str = "main", source_name: str | None = None) ->
     else:
         src = next((s for s in SOURCES if s.name == source_name), None)
         if src is None or not src.id_pattern.fullmatch(ref):
-            raise DeckError(f"can't find a Moxfield or Archidekt deck id in {ref!r}")
+            raise DeckError(f"can't find a Moxfield or Archidekt deck, or an edh.land share link, in {ref!r}")
         deck_id = ref
     try:
-        deck = fetch_json(src.api.format(deck_id))
+        deck = src.load(deck_id)
     except urllib.error.HTTPError as e:
         if e.code in (403, 404):
             raise DeckError(f"{src.name} deck {deck_id!r} not found — private decks are not visible") from e

@@ -75,7 +75,8 @@ def is_fill_image(file: Path) -> bool:
 
 
 def read_deck(ref: str, fmt: str, board: str, read_lines: local.ReadLines) -> FillDeck:
-    """The filler deck, one Card per copy: a Moxfield/Archidekt URL or a decklist file in ``fmt``."""
+    """The filler deck, one Card per copy: a deck URL (Moxfield, Archidekt, an edh.land share link)
+    or a decklist file in ``fmt``."""
     if is_deck_url(ref):
         fetched = fetch_deck(ref, board)
         name, text, fmt = fetched.slug, fetched.text, "mtga"
