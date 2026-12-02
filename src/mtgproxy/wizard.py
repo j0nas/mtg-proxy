@@ -172,6 +172,7 @@ def cut_sheet(run: Path | None = None) -> None:
         dry_run=dry_run,
         proof=proof,
         probe=probe,
+        slots=cutmenu.say(picked.slots),
     )
 
 

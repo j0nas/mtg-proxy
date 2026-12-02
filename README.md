@@ -351,7 +351,7 @@ Run bare at a terminal, `mtg-proxy cut` asks first. Enter cuts the default: this
 `run.json`, else the newest run in `~/Desktop/proxies`, or a plain 3x3 sheet when there is none,
 with the sheet's preset (`foil` for a foil run, else `laminate`) over Bluetooth LE. "Choose…" picks
 another run, the preset, and
-cut, proof first, dry run or probe. `--usb` and `--ble-name` keep the menu; any other flag, or a
+cut, only some slots, proof first, dry run or probe. `--usb` and `--ble-name` keep the menu; any other flag, or a
 pipe, skips it and cuts as told.
 
 ```sh
@@ -360,6 +360,7 @@ mtg-proxy cut --run mydeck   # a named run in ~/Desktop/proxies, no menu
 mtg-proxy cut --preset paper # plain paper instead of laminate
 mtg-proxy cut --passes 4     # also --force/--speed/--depth, --x-off/--y-off
 mtg-proxy cut --pass-by-pass # every path once, then every path again, --passes times
+mtg-proxy cut --slots 5-9    # only these cards of the 3x3 (1-3 the top row, left to right; see below)
 mtg-proxy cut --score-force 12 --score-depth 2   # the blade for an SVG's scored lines (see below)
 mtg-proxy cut --no-scores    # leaves an SVG's scored lines uncut: another pass on a scored sheet
 mtg-proxy cut --usb          # over the cable instead of Bluetooth LE
@@ -424,10 +425,25 @@ them on its first sheet only.
 
 Enter while it watches brings up the menu instead: "next sheet" cuts a sheet that's already
 loaded, "next sheet, proof cuts first" asks for proof cuts again, "one more pass" rescans the
-marks and cuts this sheet once more, and "done" stops. Ctrl-C stops
+marks and cuts this sheet once more, "this sheet again, only some slots" asks which and cuts
+those at full passes (see below), and "done" stops. Ctrl-C stops
 at any point. When a job fails (marks not found, proof stopped, the connection lost), it offers to
 try the same job again. From a script, a failure exits, and `--passes 1` is the extra pass
 (`--passes 1 --no-scores` for a sheet with scored folds).
+
+`--slots` cuts only some of the 3x3's nine cards, for a sheet whose cut went wrong part way, such
+as when the blade caught and the sheet moved. The slots are numbered row by row from the top-left,
+the same numbers `redo`'s `p3.5` uses:
+
+```
+1 2 3
+4 5 6
+7 8 9
+```
+
+It takes single slots and ranges in any order (`5-9`, `1,4,7`, `2,5-6`). The marks are read as
+usual, so the sheet can come off the mat, be straightened and go back on. The next sheet of the
+batch cuts all nine again; "one more pass" keeps the same slots. An `--svg` sheet has no slots.
 Rippled edges mean too much force or a dull blade. Max force or speed makes the machine skip; power-cycle to rehome.
 
 The job follows Silhouette Studio's own conversation with this machine, recorded over Bluetooth

@@ -109,6 +109,14 @@ def parse_blade(value: str) -> tuple[int, int, int]:
     return force, speed, depth
 
 
+def parse_slots(value: str) -> tuple[int, ...]:
+    """--slots 5-9 / 1,4,7: the 3x3's slots to cut (cutting.parse_slots)."""
+    try:
+        return cutting.parse_slots(value)
+    except ValueError as e:
+        fail(f"--slots: {e}")
+
+
 def fail(msg: str, code: int = 1) -> None:
     typer.echo(f"error: {msg}", err=True)
     raise typer.Exit(code)
@@ -395,6 +403,16 @@ def cut(
             "pass is done (pause the Cameo there to check the sheet); default: each loop's passes in a row",
         ),
     ] = False,
+    slots: Annotated[
+        str | None,
+        typer.Option(
+            "--slots",
+            metavar="N,N-M",
+            help="cut only these cards of the 3x3, numbered 1 2 3 / 4 5 6 / 7 8 9 from the top-left, row "
+            "by row (the slot numbers redo's p3.5 uses): 5-9, 1,4,7 or 2,5-6. For a sheet whose cut went "
+            "wrong part way; the next sheet of the batch cuts all nine",
+        ),
+    ] = None,
     score_force: Annotated[
         int,
         typer.Option(
@@ -594,6 +612,7 @@ def cut(
             raise typer.Exit()
         run, plain, preset = picked.run, picked.run is None, picked.preset
         dry_run, proof, probe = (picked.mode == m for m in ("dry-run", "proof", "probe"))
+        slots = cutmenu.say(picked.slots)
     params = {k: v for k, v in given.items() if k not in ("ctx", "scan", "allow_stale")}
     cut_flow(
         **{
@@ -604,6 +623,7 @@ def cut(
             "dry_run": dry_run,
             "proof": proof,
             "probe": probe,
+            "slots": slots,
         }
     )
 
@@ -617,6 +637,7 @@ def cut_flow(
     depth: int | None = None,
     passes: int | None = None,
     pass_by_pass: bool = False,
+    slots: str | None = None,
     score_force: int = cutting.SCORE_FORCE,
     score_speed: int | None = None,
     score_depth: int = cutting.SCORE_DEPTH,
@@ -694,6 +715,7 @@ def cut_flow(
         proof_cross=blade.proof_cross if proof_cross is None else proof_cross,
         paper_at=parse_paper_at(paper_at) if paper_at is not None else default_paper_at(preset),
         printed_marks=info.marks if info else None,
+        slots=parse_slots(slots) if slots is not None else None,
     )  # fmt: skip
     try:
         cutting.check(o)  # before the loop: a retry can't fix the options
@@ -719,14 +741,24 @@ def cut_flow(
             break
         then = _await_next_sheet(o, sheet)
         if then == "menu":
-            then = cutmenu.after_cut(sheet, proof=job.proof)
+            then = cutmenu.after_cut(sheet, proof=job.proof, slots=job.svg is None)
+        if then in ("next", "next-proof") and o.slots is not None:
+            tell.line(
+                f"Sheet {sheet + 1} is a new sheet: every card on it is cut, not only slots {layout.say_slots(o.slots)}"
+            )
         if then == "next":  # a batch is proofed once: its first sheet's marks passed
-            o, sheet = replace(job, proof=False), sheet + 1
+            o, sheet = replace(job, proof=False, slots=None), sheet + 1
         elif then == "next-proof":  # a new sheet: its proof targets are all uncut
-            o, sheet = replace(job, proof_from=0), sheet + 1
+            o, sheet = replace(job, proof_from=0, slots=None), sheet + 1
         elif then == "pass":
-            # Same sheet, marks already proven, folds already scored.
-            o = replace(job, passes=1, proof=False, scores=False)
+            # Same sheet, marks already proven, folds already scored, the same slots.
+            o = replace(job, passes=1, proof=False, scores=False, slots=o.slots)
+        elif then == "slots":
+            # Same sheet, reloaded after a cut went wrong: only the cards still to cut, full passes.
+            picked = cutmenu.ask_slots()
+            if picked is None:
+                break
+            o = replace(job, proof=False, scores=False, slots=picked)
         else:
             break
     raise typer.Exit(rc)

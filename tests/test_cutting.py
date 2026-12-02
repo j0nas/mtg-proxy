@@ -1,6 +1,7 @@
 """cut-proxies' options: the mark frame, the stored offset, the blade presets, and the menu."""
 
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -747,3 +748,138 @@ def test_a_stop_shows_what_happened_what_to_do_and_the_log_and_its_readings_only
     monkeypatch.setattr(tell, "verbose", True)
     tell.failed(str(e), e.detail, e.log)
     assert "      the sensor found no top-right L's upright leg within 3.5 mm" in capsys.readouterr().err
+
+
+# --- only some slots: a sheet whose cut went wrong part way ---------------------------
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("5-9", (5, 6, 7, 8, 9)),
+        ("1,4,7", (1, 4, 7)),
+        ("7 4 1 4", (1, 4, 7)),
+        ("2, 5-6", (2, 5, 6)),
+        ("9", (9,)),
+    ],
+)
+def test_slots_are_single_numbers_or_ranges_in_any_order(text, want):
+    assert cutting.parse_slots(text) == want
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [("10", "no slot 10"), ("0-3", "no slot 0"), ("9-5", "runs backwards: write 5-9"), ("a", "'a' is not a slot"),
+     ("", "no slots given"), (" , ", "no slots given")],
+)  # fmt: skip
+def test_slots_off_the_sheet_or_unreadable_are_refused(text, want):
+    with pytest.raises(ValueError, match=want):
+        cutting.parse_slots(text)
+
+
+def test_slots_read_as_the_operator_writes_them():
+    assert layout.say_slots((1, 2, 3, 5, 7, 8)) == "1-3, 5, 7, 8"
+    assert layout.say_slots((9, 5, 6, 7, 8)) == "5-9" and layout.say_slots((4,)) == "4"
+
+
+def test_slots_reach_the_cut_and_bad_ones_stop_before_the_machine(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert cut_options(monkeypatch, "--slots", "5-9").slots == (5, 6, 7, 8, 9)
+    assert cut_options(monkeypatch).slots is None
+    monkeypatch.setattr(cutting, "run_cut", lambda o: pytest.fail("cut with bad --slots"))
+    result = CliRunner().invoke(cli.app, ["cut", "--slots", "4,10"])
+    assert result.exit_code == 1 and "--slots: the sheet has 9 slots" in result.output
+    svg = tmp_path / "box.svg"
+    svg.write_text(BOX_SVG)
+    result = CliRunner().invoke(cli.app, ["cut", "--svg", str(svg), "--reg-inset", "5", "--slots", "1"])
+    assert result.exit_code == 1 and "box.svg's paths have no slots" in result.output
+
+
+@needs_engine
+def test_slots_number_the_3x3_row_by_row_from_the_top_left(tmp_path):
+    from mtgproxy.cameo import geometry
+
+    whole = layout.build_cut_svg(None)
+    svg = tmp_path / "some.svg"
+    assert layout.build_cut_svg(svg, (1, 3, 5, 9)) == whole  # the sheet's geometry either way
+    text = svg.read_text()
+    assert text.count("<path ") == 4 and "slots 1, 3, 5, 9 only" in text
+    assert [m for m in re.findall(r'id="card(\d)"', text)] == ["1", "3", "5", "9"]
+    # Each card's (row, column) from its corner: the 63 x 88 mm cards sit about 64 and 89 mm apart.
+    left, top = whole.cut_bbox_mm[:2]
+    cells = [
+        (round((y - top) / 89), round((x - left) / 64))
+        for x, y, *_ in (pl.bbox() for pl in geometry.load_svg(svg))
+    ]
+    assert cells == [(0, 0), (0, 2), (1, 1), (2, 2)]
+    with pytest.raises(layout.LayoutError, match="no slot 10"):
+        layout.build_cut_svg(None, (10,))
+
+
+@needs_engine
+def test_a_dry_run_of_some_slots_cuts_only_those_and_says_so(tmp_path, capsys):
+    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, label="t", slots=(5, 6, 7, 8, 9))
+    assert cutting.run_cut(o) == 0
+    out = capsys.readouterr().out
+    assert "Dry run of t: slots 5-9 of 9, laminate blade, 3 passes" in out
+    assert (tmp_path / "t.svg").read_text().count("<path ") == 5
+
+
+def test_after_some_slots_the_next_sheet_cuts_every_card_and_a_pass_keeps_them(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    menu(monkeypatch, "pass", "next", "done")
+    jobs, output = cut_jobs(monkeypatch, "--slots", "4-6")
+    assert [(j.sheet, j.slots, j.passes) for j in jobs] == [
+        (1, (4, 5, 6), 3),
+        (1, (4, 5, 6), 1),
+        (2, None, 3),
+    ]
+    assert "Sheet 2 is a new sheet: every card on it is cut, not only slots 4-6" in output
+
+
+def answer_text(monkeypatch, *answers):
+    """Answer the menu's text questions in order; returns their messages."""
+    from mtgproxy import cutmenu
+
+    asked, script = [], iter(answers)
+
+    class Question:
+        def unsafe_ask(self):
+            return next(script)
+
+    def text(message, validate=None):
+        asked.append((message, validate))
+        return Question()
+
+    monkeypatch.setattr(cutmenu.questionary, "text", text)
+    return asked
+
+
+def test_this_sheet_again_asks_which_slots_and_cuts_them_at_full_passes(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "slots", "next", "done")
+    texts = answer_text(monkeypatch, "5-9")
+    jobs, _ = cut_jobs(monkeypatch, "--proof")
+    assert "this sheet again, only some slots (asks which; rescans, full passes)" in asked[0][1]
+    assert [(j.sheet, j.slots, j.passes, j.proof) for j in jobs] == [
+        (1, None, 3, True), (1, (5, 6, 7, 8, 9), 3, False), (2, None, 3, False),
+    ]  # fmt: skip
+    message, validate = texts[0]
+    assert "1 2 3 / 4 5 6 / 7 8 9" in message
+    assert validate("5-9") is True and "no slot 12" in validate("12")
+
+
+def test_choose_cut_only_some_slots(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    run = write_run(tmp_path, "mydeck")
+    menu(monkeypatch, "choose", str(run), "laminate", "slots", "done")
+    answer_text(monkeypatch, "1,4,7")
+    o = cut_options(monkeypatch)
+    assert (o.label, o.slots, o.dry_run, o.proof) == ("mydeck", (1, 4, 7), False, False)
+
+
+def test_an_svg_sheets_menu_offers_no_slots(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "done")
+    svg = tmp_path / "box.svg"
+    svg.write_text(BOX_SVG)
+    cut_jobs(monkeypatch, "--svg", str(svg), "--reg-inset", "5", "--preset", "paper")
+    assert not any("only some slots" in t for t in asked[0][1])

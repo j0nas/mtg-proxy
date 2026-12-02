@@ -82,7 +82,22 @@ sheet ("the top-right mark"). The debugger needs millimetres, sensor levels and 
 on the terminal and the numbers in the session log beside it (`detail`), and keep both when writing
 a new stop.
 
-## 2026-12-01: the 30th Anniversary duals printed blurry
+## 2026-12-02: the blade caught and the rest of the sheet cut out of place
+
+Jonas reported that on a few sheets the cutter got caught part way through the cut and the cards
+after that point were cut misaligned. Nothing in the driver saw it: the
+session logs of the 2026-12-02 batches (vadrik-swaps and thomil-swaps) all end normally apart from
+one marks misread that cut nothing, so a job that went wrong this way finishes looking like a good
+one. Why the blade catches has not been looked into yet.
+
+The general lesson: when the machine can fail in a way it can't report, the operator needs a way to
+redo part of a job. A sheet's cut was all-or-nothing. `--slots` now cuts any subset of the nine
+cards after a fresh registration, and the menu after a cut offers the same as "this sheet again,
+only some slots". The slot numbers are the ones `redo` and the manifest already use (row by row
+from the top-left, the order the engine places the fronts in); the DXF the cut comes from lists the
+cards column by column, so the cut SVG is now written in slot order.
+
+
 
 Jonas cut the Batman deck's real-backs duplex sheet, and the backs of Tundra, Underground Sea and
 Scrubland (30A 280, 281, 277) came out blurry. Nothing in the build had said a word. The first check

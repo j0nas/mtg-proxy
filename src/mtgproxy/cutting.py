@@ -141,6 +141,9 @@ class CutOptions:
     score_depth: int = SCORE_DEPTH
     pass_by_pass: bool = False  # every path once, then every path again, `passes` times
     sheet: int = 1  # which sheet of the batch this is, for the operator
+    # The 3x3's slots to cut, 1 to 9, rows from the top, each left to right; None = all of them.
+    # For a sheet whose cut went wrong part way (the blade caught and the sheet moved).
+    slots: tuple[int, ...] | None = None
 
 
 def scan_starts(o: CutOptions, frame) -> tuple[list[tuple[float, float]], str]:
@@ -154,6 +157,29 @@ def scan_starts(o: CutOptions, frame) -> tuple[list[tuple[float, float]], str]:
         return o.scan_starts, "--scan-start"
     top, left = driver.default_start(frame)
     return [(top, left)], f"{top - frame.on_mat(frame.top, 0)[0]:g} mm into the square"
+
+
+SLOTS_HELP = "1 2 3 / 4 5 6 / 7 8 9: rows from the top-left, each left to right"
+
+
+def parse_slots(text: str, cards: int = layout.NOMINAL_CARDS) -> tuple[int, ...]:
+    """'5-9', '1,4,7', '1 4 7' or '2, 5-6' -> the slots in order, each once. ValueError says what is
+    wrong, for the operator."""
+    out: set[int] = set()
+    for part in text.replace(",", " ").split():
+        lo, sep, hi = part.partition("-")
+        try:
+            a, b = int(lo), int(hi) if sep else int(lo)
+        except ValueError:
+            raise ValueError(f"{part!r} is not a slot or a range like 5-9") from None
+        if a > b:
+            raise ValueError(f"{part!r} runs backwards: write {b}-{a}")
+        if a < 1 or b > cards:
+            raise ValueError(f"the sheet has {cards} slots ({SLOTS_HELP}): no slot {a if a < 1 else b}")
+        out.update(range(a, b + 1))
+    if not out:
+        raise ValueError(f"no slots given ({SLOTS_HELP})")
+    return tuple(sorted(out))
 
 
 def read_cut_offset(path: Path = CUT_OFFSET_FILE) -> tuple[float, float]:
@@ -299,6 +325,8 @@ def check(o: CutOptions) -> None:
         raise CutError(f"--register wants 'scan' or 'sensor', got {o.register!r}")
     if o.register == "sensor" and not o.check:
         raise CutError("--register sensor reads the marks with the sensor, so it can't go with --no-check")
+    if o.slots is not None and o.svg is not None:
+        raise CutError(f"--slots picks cards on the 3x3 sheet; {o.svg.name}'s paths have no slots")
 
 
 def run_cut(o: CutOptions) -> int:
@@ -312,7 +340,7 @@ def run_cut(o: CutOptions) -> int:
     if o.svg is None:
         name = o.label or "3x3"
         svg = o.out_dir / f"{name}.svg"
-        geom = layout.build_cut_svg(svg)
+        geom = layout.build_cut_svg(svg, o.slots)
     else:
         if not o.svg.is_file():
             raise CutError(f"SVG not found: {o.svg}")
@@ -347,8 +375,11 @@ def run_cut(o: CutOptions) -> int:
     top, left = starts[0]
     more = f"; a miss tries {len(starts) - 1} more around it" if len(starts) > 1 else ""
     follows = ", moved to where the sensor finds the square" if o.check and not o.dry_run else ""
+    what = f"{geom.cards} cards" if o.svg is None else svg.name
+    if o.slots is not None:
+        what = f"slot{'s' if len(o.slots) > 1 else ''} {layout.say_slots(o.slots)} of {geom.cards}"
     settings = [
-        f"{name}: {geom.cards} cards (3x3)" if o.svg is None else f"{name}: {svg.name}",
+        f"{name}: {what} (3x3)" if o.svg is None else f"{name}: {what}",
         "3-mark registration (marks inset "
         + f"{frame.inset:g} mm"
         + ("" if frame.inset_y is None else f", {frame.inset_y:g} mm top and bottom")
@@ -367,7 +398,7 @@ def run_cut(o: CutOptions) -> int:
     log_path = o.out_dir / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}.session.jsonl"
     log = session.SessionLog(log_path, echo=tell.line)
     log("versions", **freshness.versions())  # what cut this sheet, for when a cut goes wrong
-    head = headline(o, name, f"{geom.cards} cards" if o.svg is None else svg.name, bool(job.scores))
+    head = headline(o, name, what, bool(job.scores))
     log("job", headline=head, settings=settings)
     tell.headline(head, "\n".join(settings))
     if not o.scores:
