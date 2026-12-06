@@ -97,6 +97,8 @@ only some slots". The slot numbers are the ones `redo` and the manifest already 
 from the top-left, the order the engine places the fronts in); the DXF the cut comes from lists the
 cards column by column, so the cut SVG is now written in slot order.
 
+Jonas ran `--slots` on the Cameo on 2026-12-06 and it recut the sheet as intended.
+
 
 
 Jonas cut the Batman deck's real-backs duplex sheet, and the backs of Tundra, Underground Sea and
