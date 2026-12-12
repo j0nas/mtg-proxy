@@ -119,7 +119,7 @@ def test_make_flows_into_print_and_cut_with_the_run_carried_along(
 ):
     asked = script(
         monkeypatch,
-        "make", ["basics", "plain"], "https://moxfield.com/decks/abc",  # make
+        "make", ["basics", "fancy"], "https://moxfield.com/decks/abc",  # make
         True,  # print now?
         True,  # confirm the queue
         True,  # cut now?
@@ -129,7 +129,7 @@ def test_make_flows_into_print_and_cut_with_the_run_carried_along(
     start()
     opts = built[0]
     assert (opts.deck, opts.include_basics, opts.fancy_art, opts.test_mode) == (
-        "https://moxfield.com/decks/abc", True, False, False,
+        "https://moxfield.com/decks/abc", True, True, False,
     )  # fmt: skip
     # No card backs to tick (2026-11-15, docs/lessons.md), and the print question says how much prints.
     options = next(titles for kind, _, titles in asked if kind == "checkbox")

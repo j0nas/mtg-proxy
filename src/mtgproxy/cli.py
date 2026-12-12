@@ -205,8 +205,13 @@ def make(
             help="each DFC face as its own card (default: separate manual-duplex PDF)",
         ),
     ] = False,
-    plain: Annotated[
-        bool, typer.Option("--plain", help="normal frames (default prefers showcase/extended/full art)")
+    fancy_art: Annotated[
+        bool,
+        typer.Option(
+            "--fancy-art",
+            help="for cards the decklist gives no printing, prefer showcase, borderless, extended or full art "
+            "(default: Scryfall's default printing). Printings the decklist names are always kept",
+        ),
     ] = False,
     alt_names: Annotated[
         bool,
@@ -298,7 +303,7 @@ def make(
         out_parent=out or out_root(),
         board=board,
         duplex_dfc=not (split_faces or foil),
-        fancy_art=not plain,
+        fancy_art=fancy_art,
         alt_names=alt_names,
         include_basics=basics,
         token_copies=tokens_only or tokens or 0,

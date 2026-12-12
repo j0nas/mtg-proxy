@@ -301,7 +301,7 @@ def rebuild(run_dir: Path, info) -> dict[str, Sheet]:
         deck=str(deck),
         fmt=o.get("fmt", "mtga"),
         duplex_dfc=o.get("duplex_dfc", True),
-        fancy_art=o.get("fancy_art", True),
+        fancy_art=o.get("fancy_art", True),  # runs from before run.json said were built with it on
         alt_names=o.get("alt_names", False),
         include_basics=o.get("include_basics", False),
         token_copies=o.get("token_copies", 0),

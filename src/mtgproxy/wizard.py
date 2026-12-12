@@ -80,7 +80,10 @@ def make() -> None:
             "Options (space ticks, Enter goes on):",
             choices=[
                 Choice("include basic lands", "basics"),
-                Choice("plain frames (default prefers showcase, extended and full art)", "plain"),
+                Choice(
+                    "fancy art for cards the list gives no printing (showcase, borderless, extended, full art)",
+                    "fancy",
+                ),
                 Choice(
                     "foil: holographic sticker paper (holo queue, kiss-cut, faces as own stickers)", "foil"
                 ),
@@ -97,7 +100,7 @@ def make() -> None:
     result = cli.build_and_report(
         build.BuildOptions(
             deck=deck,
-            fancy_art="plain" not in picked,
+            fancy_art="fancy" in picked,
             include_basics="basics" in picked,
             test_mode="test" in picked,
             foil="foil" in picked,

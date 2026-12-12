@@ -24,8 +24,13 @@ runner = CliRunner()
 
 
 def test_fetch_args_defaults_and_flags():
-    assert fetch_args_for(BuildOptions()) == ["--skip_basics", "--prefer_showcase", "--prefer_extra_art"]
-    o = BuildOptions(include_basics=True, fancy_art=False, token_copies=2, fetch_args=["--prefer_set", "sld"])
+    assert fetch_args_for(BuildOptions()) == ["--skip_basics"]
+    assert fetch_args_for(BuildOptions(fancy_art=True)) == [
+        "--skip_basics",
+        "--prefer_showcase",
+        "--prefer_extra_art",
+    ]
+    o = BuildOptions(include_basics=True, token_copies=2, fetch_args=["--prefer_set", "sld"])
     assert fetch_args_for(o) == ["--tokens", "--token_copies", "2", "--prefer_set", "sld"]
 
 

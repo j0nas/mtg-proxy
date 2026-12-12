@@ -109,6 +109,7 @@ mtg-proxy make decks/mydeck.txt -t 2               # 2 of each distinct token at
 mtg-proxy make decks/mydeck.txt --skip-fetch       # reuse fetched images
 mtg-proxy make decks/mydeck.txt --dry-run
 mtg-proxy make decks/mydeck.txt -- --prefer_set sld   # extra fetch.py args after --
+mtg-proxy make decks/mydeck.txt --fancy-art       # showcase/borderless art where the list names no printing
 mtg-proxy make decks/mydeck.txt --alt-names        # also rank printings with another name on the card
 mtg-proxy make decks/mydeck.txt --trim "Temple Garden" --trim "Battle Angels of Tyr:0.5"
 mtg-proxy make <deck-url> --fill <deck-url or decklist>   # no empty slots on the last sheets
@@ -121,7 +122,7 @@ Private decks are not reachable.
 
 An edh.land link (`edh.land/s/<id>`, from the deck panel's Share link) is read from edh.land's
 API. Its lines carry names only, since edh.land has no printing picker, so each card gets the
-art a list without printings gets (fancy art by default, below).
+art a list without printings gets: Scryfall's default printing, or fancy art with `--fancy-art` (below).
 
 Double-faced cards go to a separate `<deck>-duplex.pdf` with their real backs. Print it with
 manual duplex and cut it like any other sheet.
@@ -140,8 +141,13 @@ Images are cached in `~/.cache/mtg-proxy`, keyed by Scryfall image URL. A 100-ca
 printings resolves to current art. `MTG_FETCH_WORKERS=1` forces serial fetching if Scryfall
 complains.
 
-Fancy art (the default) ranks a card's printings newest first and prefers showcase, then
-borderless, extended or full art. Printings that show another name on the card stay out of that
+By default the build prints the deck as it is: a line with a set and collector number gets that
+printing, and a line without one gets Scryfall's default printing. Moxfield and Archidekt imports
+name a printing on every line, so `--fancy-art` changes nothing for them; it is for edh.land links
+and hand-typed lists.
+
+`--fancy-art` (the wizard's "fancy art" box) ranks a card's printings newest first and prefers
+showcase, then borderless, extended or full art. Printings that show another name on the card stay out of that
 ranking: Universes Beyond versions such as "Rathalos, King of the Skies" for Drakuseth, Maw of
 Flames, and Japanese-only Mystical Archive cards. `--alt-names` lets them back in. A set and
 collector number on the deck line always wins, so `1 Drakuseth, Maw of Flames (SLD) 2237` prints

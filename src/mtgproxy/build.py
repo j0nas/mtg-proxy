@@ -45,7 +45,7 @@ class BuildOptions:
     out_parent: Path = field(default_factory=out_root)
     board: str = "main"
     duplex_dfc: bool = True
-    fancy_art: bool = True
+    fancy_art: bool = False  # --fancy-art: showcase/extra art for lines without a printing
     alt_names: bool = False  # --alt-names: rank printings with another name on the card (printings.py)
     include_basics: bool = False
     token_copies: int = 0
