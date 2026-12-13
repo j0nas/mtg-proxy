@@ -100,7 +100,7 @@ def test_the_deck_is_a_file_or_a_url(tmp_path, monkeypatch):
         "staples", [Card("Sol Ring", "cmm", "464"), Card("Sol Ring", "cmm", "464"), Card("Counterspell")]
     )
     assert deck.cards[0].line == "1 Sol Ring (CMM) 464"
-    fetched = FetchedDeck("moxfield", "Staple MDFCs", "main", ["1 Sink // x (MH3) 241"])
+    fetched = FetchedDeck("moxfield", "Staple MDFCs", {"main": ["1 Sink // x (MH3) 241"]})
     monkeypatch.setattr(fill, "fetch_deck", lambda ref, board: fetched)
     deck = fill.read_deck("https://moxfield.com/decks/abc", "archidekt", "main", lines_of)
     assert deck == FillDeck("staple-mdfcs", [Card("Sink // x", "mh3", "241")])

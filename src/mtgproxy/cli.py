@@ -34,7 +34,7 @@ from . import (
 from . import backlog as backlog_mod
 from .backlog import Backlog, BacklogError, Entry
 from .cache import ImageCache
-from .decks import DeckError, is_double_sided
+from .decks import DeckError, is_double_sided, normalize_boards
 from .layout import NOMINAL_CARDS, LayoutError
 from .manifest import ManifestError
 from .paths import NOTES_NAME, SCM, SIDECAR_NAME, cache_dir, out_root
@@ -165,7 +165,14 @@ def make(
             file_okay=False,
         ),
     ] = None,
-    board: Annotated[str, typer.Option(help="deck URL board: main | side | considering")] = "main",
+    board: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--board",
+            help="a Moxfield or Archidekt deck's board: main | side | considering (default main). Repeat it or "
+            "give a list for more than one in the same run: --board main,side,considering",
+        ),
+    ] = None,
     basics: Annotated[
         bool, typer.Option("--basics", help="include basic lands (skipped by default)")
     ] = False,
@@ -295,13 +302,14 @@ def make(
         fail("--tokens and --tokens-only are mutually exclusive")
     try:
         trim_specs = [trim.parse_spec(t) for t in trims or []]
-    except trim.TrimError as e:
+        boards = normalize_boards(board or ["main"])
+    except (trim.TrimError, DeckError) as e:
         fail(str(e))
     opts = build.BuildOptions(
         deck=deck,
         fmt=fmt,
         out_parent=out or out_root(),
-        board=board,
+        boards=boards,
         duplex_dfc=not (split_faces or foil),
         fancy_art=fancy_art,
         alt_names=alt_names,

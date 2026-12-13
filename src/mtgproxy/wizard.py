@@ -80,6 +80,8 @@ def make() -> None:
             "Options (space ticks, Enter goes on):",
             choices=[
                 Choice("include basic lands", "basics"),
+                Choice("also the sideboard (Moxfield and Archidekt decks)", "side"),
+                Choice("also the considering cards (Moxfield and Archidekt decks)", "considering"),
                 Choice(
                     "fancy art for cards the list gives no printing (showcase, borderless, extended, full art)",
                     "fancy",
@@ -100,6 +102,7 @@ def make() -> None:
     result = cli.build_and_report(
         build.BuildOptions(
             deck=deck,
+            boards=["main", *(b for b in ("side", "considering") if b in picked)],
             fancy_art="fancy" in picked,
             include_basics="basics" in picked,
             test_mode="test" in picked,

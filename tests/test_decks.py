@@ -14,6 +14,7 @@ from mtgproxy.decks import (
     match_source,
     moxfield_entries,
     normalize_board,
+    normalize_boards,
 )
 
 
@@ -74,6 +75,75 @@ def test_normalize_board_aliases_and_errors():
         normalize_board("commander")
 
 
+def test_boards_repeat_or_come_as_a_list_in_board_order():
+    assert normalize_boards("side") == ["side"]
+    assert normalize_boards(["considering", "main"]) == ["main", "considering"]
+    assert normalize_boards(["main,Sideboard", "maybe", "main"]) == ["main", "side", "considering"]
+    with pytest.raises(DeckError, match="unknown board 'commander'"):
+        normalize_boards("main,commander")
+    with pytest.raises(DeckError, match="no board given"):
+        normalize_boards([" , "])
+
+
+def test_several_boards_print_together_each_card_once_per_board(monkeypatch, moxfield_json):
+    """The considering board's Sol Ring is a second physical card: two lines, one under the Maybeboard
+    header, which every decklist reader skips."""
+    tithe = moxfield_json["boards"]["maybeboard"]["cards"]
+    tithe["x"] = {"quantity": 1, "card": {"name": "Sol Ring", "set": "cmm", "cn": "464"}}
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: moxfield_json)
+    d = fetch_deck("https://moxfield.com/decks/x", ["main", "considering"])
+    assert d.boards == ["main", "considering"] and d.notes == []
+    assert d.file_stem == "orah-test-deck-with-considering"
+    assert d.text == (
+        "Deck\n"
+        "1 Agadeem's Awakening // Agadeem, the Undercrypt (ZNR) 90\n1 Orah, Skyclave Hierophant (ZNR) 237\n"
+        "1 Sol Ring (CMM) 464\n\n"
+        "Maybeboard\n1 Smothering Tithe\n1 Sol Ring (CMM) 464\n"
+    )
+    assert d.lines.count("1 Sol Ring (CMM) 464") == 2
+    alone = fetch_deck("https://moxfield.com/decks/x", "considering")
+    assert alone.file_stem == "orah-test-deck-considering" and not alone.text.startswith("Maybeboard")
+
+
+@pytest.mark.parametrize(
+    ("boards", "stem"),
+    [
+        (["main"], "deck"),
+        (["side"], "deck-side"),
+        (["considering"], "deck-considering"),
+        (["main", "side"], "deck-with-side"),
+        (["main", "side", "considering"], "deck-with-side-and-considering"),
+        (["side", "considering"], "deck-side-and-considering"),
+    ],
+)
+def test_a_run_is_named_after_the_boards_it_prints(boards, stem):
+    assert decks.FetchedDeck("moxfield", "Deck", {b: ["1 Sol Ring"] for b in boards}).file_stem == stem
+
+
+def test_an_empty_board_is_a_note_while_another_has_cards(monkeypatch, moxfield_json, archidekt_json):
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: moxfield_json)
+    d = fetch_deck("https://moxfield.com/decks/x", "main,side")
+    assert d.boards == ["main"] and d.file_stem == "orah-test-deck"  # the run it is: the main deck
+    assert d.notes == [
+        "'Orah Test Deck' has no sideboard, so this prints the main deck (non-empty boards: main, considering)"
+    ]
+    with pytest.raises(DeckError, match="board 'side' of 'Orah Test Deck' is empty"):
+        fetch_deck("https://moxfield.com/decks/x", "side")
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: archidekt_json)
+    d = fetch_deck("https://archidekt.com/decks/1/x", ["main", "side", "considering"])
+    assert d.boards == ["main", "side", "considering"] and d.notes == []
+    assert "Sideboard\n2 No Printing Card\n" in d.text
+
+
+def test_an_edhland_link_says_it_has_only_a_main_deck(monkeypatch):
+    monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: SHARE)
+    d = fetch_deck("https://edh.land/s/2uZa835SGF", ["main", "side", "considering"])
+    assert d.boards == ["main"] and d.file_stem == "lim-d-l-test"
+    assert d.notes == [
+        "an edh.land deck has only a main deck, no sideboard or considering cards, so that is all this prints"
+    ]
+
+
 def test_fetch_deck_end_to_end_with_stubbed_http(monkeypatch, archidekt_json):
     seen = {}
 
@@ -84,7 +154,7 @@ def test_fetch_deck_end_to_end_with_stubbed_http(monkeypatch, archidekt_json):
     monkeypatch.setattr(decks, "fetch_json", fake)
     d = fetch_deck("https://archidekt.com/decks/1585124/baby_lasagna", "maybe")
     assert seen["url"] == "https://archidekt.com/api/decks/1585124/"
-    assert d.source == "archidekt" and d.board == "considering"
+    assert d.source == "archidekt" and d.boards == ["considering"]
     assert d.slug == "buffs-by-hans" and d.file_stem == "buffs-by-hans-considering"
     assert d.text.endswith("\n")
 
@@ -138,7 +208,7 @@ def test_edhland_link_reads_the_shared_deck(monkeypatch):
     monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: asked.append(url) or SHARE)
     d = fetch_deck("https://edh.land/s/2uZa835SGF")
     assert asked == ["https://edh.land/api/shares/2uZa835SGF"]
-    assert (d.source, d.name, d.board) == ("edh.land", "Lim-Dûl 🧟 test", "main")
+    assert (d.source, d.name, d.boards) == ("edh.land", "Lim-Dûl 🧟 test", ["main"])
     # The commander and partner, the cards by front-face name, basics counted, one at 0 left out.
     assert d.lines == [
         "1 Krenko, Mob Boss",
@@ -158,7 +228,8 @@ def test_edhland_bare_id_with_source(monkeypatch):
 def test_edhland_errors(monkeypatch):
     monkeypatch.setattr(decks, "fetch_json", lambda url, timeout=30: SHARE)
     with pytest.raises(
-        DeckError, match="board 'side' of 'Lim-Dûl 🧟 test' is empty \\(non-empty boards: main\\)"
+        DeckError,
+        match=r"an edh\.land deck has only a main deck, no sideboard: only Moxfield and Archidekt decks have boards",
     ):
         fetch_deck("https://edh.land/s/2uZa835SGF", "side")
 

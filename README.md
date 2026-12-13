@@ -103,6 +103,7 @@ mtg-proxy make https://moxfield.com/decks/<id>     # straight from Moxfield
 mtg-proxy make https://archidekt.com/decks/<id>    # or Archidekt
 mtg-proxy make https://edh.land/s/<id>             # or an edh.land share link
 mtg-proxy make <deck-url> --board considering      # main | side | considering
+mtg-proxy make <deck-url> --board main,side        # the deck and its sideboard in one run
 mtg-proxy make decks/mydeck.txt --basics           # include basic lands; skipped by default
 mtg-proxy make decks/mydeck.txt --images cards/    # your own card images where you have them
 mtg-proxy make decks/mydeck.txt -t 2               # 2 of each distinct token at the end
@@ -119,6 +120,17 @@ Moxfield and Archidekt URLs are read from the sites' JSON, saved as `<deck>/<dec
 the run continues from that file. Each line carries the printing chosen on the site, which the
 fetch honors. `--board considering` exists because Moxfield can't export its Considering board.
 Private decks are not reachable.
+
+`--board` takes more than one board, repeated or as a list: `--board main,side,considering` prints
+the deck, its sideboard and its considering cards in the same run, and the wizard's "also the
+sideboard" and "also the considering cards" boxes add those to the deck. The run is named after the
+boards it prints: `<deck>-with-side`, `<deck>-with-side-and-considering`, and a board on its own is
+`<deck>-side` or `<deck>-considering` as before. The saved decklist keeps each board under its MTGA
+header (Deck, Sideboard, Maybeboard), which the engine skips, so a card on two boards prints once
+for each, and `run.json` records the boards. A board that turns out empty gets a warning and the
+others are built; when every board asked for is empty the build stops. An edh.land link has only
+the main deck, and a decklist file prints every line in it, so asking either for another board
+warns that only Moxfield and Archidekt deck URLs have boards (and stops when main isn't asked for).
 
 An edh.land link (`edh.land/s/<id>`, from the deck panel's Share link) is read from edh.land's
 API. Its lines carry names only, since edh.land has no printing picker, so each card gets the

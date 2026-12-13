@@ -46,10 +46,24 @@ def test_resolve_deck_file_and_errors(decklist):
 
 
 def test_resolve_deck_url_uses_fetched_name(monkeypatch):
-    fetched = FetchedDeck("archidekt", "Baby Lasagna", "considering", ["1 Sol Ring"])
-    monkeypatch.setattr(build, "fetch_deck", lambda ref, board: fetched)
-    d = resolve_deck(BuildOptions(deck="https://archidekt.com/decks/1/x", board="considering"))
+    fetched = FetchedDeck("archidekt", "Baby Lasagna", {"considering": ["1 Sol Ring"]})
+    monkeypatch.setattr(build, "fetch_deck", lambda ref, boards: fetched)
+    d = resolve_deck(BuildOptions(deck="https://archidekt.com/decks/1/x", boards=["considering"]))
     assert d.name == "baby-lasagna-considering" and d.path is None and d.fetched is fetched
+
+
+def test_a_decklist_file_has_no_boards_and_says_so(decklist, capsys):
+    """A decklist prints every line in it: another board alongside main is a warning, on its own an error."""
+    d = resolve_deck(BuildOptions(deck=str(decklist), boards=["main", "side", "considering"]))
+    assert d.name == "mydeck"
+    assert (
+        "warning: only Moxfield and Archidekt deck URLs have boards, so the sideboard and the considering "
+        "cards add nothing: a decklist file prints every line in it (mydeck.txt)"
+    ) in capsys.readouterr().err
+    with pytest.raises(BuildError, match="--board side: only Moxfield and Archidekt deck URLs have boards"):
+        resolve_deck(BuildOptions(deck=str(decklist), boards=["side"]))
+    resolve_deck(BuildOptions(deck=str(decklist)))
+    assert capsys.readouterr().err == ""
 
 
 def test_prepare_out_keeps_everything_and_clear_stale_removes_only_our_artifacts(tmp_path):
@@ -89,11 +103,52 @@ def test_cli_make_dry_run_resolves_without_network(decklist, tmp_path):
 
 @needs_engine
 def test_cli_make_dry_run_url_writes_decklist_into_output(monkeypatch, tmp_path):
-    fetched = FetchedDeck("moxfield", "My Deck", "main", ["1 Sol Ring (CMM) 464"])
-    monkeypatch.setattr(build, "fetch_deck", lambda ref, board: fetched)
+    fetched = FetchedDeck("moxfield", "My Deck", {"main": ["1 Sol Ring (CMM) 464"]})
+    monkeypatch.setattr(build, "fetch_deck", lambda ref, boards: fetched)
     r = runner.invoke(app, ["make", "https://moxfield.com/decks/abc", "-o", str(tmp_path), "--dry-run"])
     assert r.exit_code == 0, r.output
     assert (tmp_path / "my-deck" / "my-deck.txt").read_text() == "1 Sol Ring (CMM) 464\n"
+
+
+@needs_engine
+def test_make_takes_several_boards_and_records_them(monkeypatch, tmp_path):
+    """--board repeats or takes a list; the run is named after the boards, its decklist keeps them under
+    MTGA headers the engine skips (a card on two boards prints twice), and run.json records them."""
+    from mtgproxy import decks
+
+    asked = []
+
+    def fetch(ref, boards):
+        asked.append(boards)
+        return FetchedDeck(
+            "moxfield",
+            "My Deck",
+            {b: ["1 Sol Ring (CMM) 464", f"1 Card {b}"] for b in boards},
+            ["'My Deck' has no considering cards, so this prints the main deck and the sideboard"],
+        )
+
+    monkeypatch.setattr(build, "fetch_deck", fetch)
+    url = "https://moxfield.com/decks/abc"
+    for args in (["--board", "main", "--board", "side"], ["--board", "side,main"]):
+        r = runner.invoke(app, ["make", url, "-o", str(tmp_path), "--dry-run", *args])
+        assert r.exit_code == 0, r.output
+        assert asked.pop() == ["main", "side"]
+    assert "[main 2, side 2] — 4 entries" in r.output
+    assert "warning: 'My Deck' has no considering cards" in r.output
+    text = (tmp_path / "my-deck-with-side" / "my-deck-with-side.txt").read_text()
+    assert text == "Deck\n1 Sol Ring (CMM) 464\n1 Card main\n\nSideboard\n1 Sol Ring (CMM) 464\n1 Card side\n"
+    read = engine.read_deck_lines(text.splitlines(), "mtga")
+    assert [c[0] for c in read if c] == ["Sol Ring", "Card main", "Sol Ring", "Card side"]
+    assert decks.SECTION_HEADERS["side"] in text
+
+    r = runner.invoke(app, ["make", url, "-o", str(tmp_path), "--dry-run", "--board", "side"])
+    assert r.exit_code == 0 and asked.pop() == ["side"]
+    assert (
+        tmp_path / "my-deck-side" / "my-deck-side.txt"
+    ).read_text() == "1 Sol Ring (CMM) 464\n1 Card side\n"
+    r = runner.invoke(app, ["make", url, "--dry-run", "--board", "main,commander"])
+    assert r.exit_code == 1 and "unknown board 'commander'" in r.output and not asked
+    assert BuildOptions(boards=["main", "side"]).recorded()["boards"] == ["main", "side"]
 
 
 @needs_engine

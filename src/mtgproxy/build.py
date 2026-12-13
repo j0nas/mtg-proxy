@@ -20,7 +20,7 @@ from types import ModuleType
 from . import engine, fill, freshness, layout, local, manifest, notes, printing, printings, scans, trim
 from .backlog import Backlog, Entry
 from .cache import ImageCache
-from .decks import FetchedDeck, are_double_sided, fetch_deck, is_deck_url
+from .decks import FetchedDeck, are_double_sided, fetch_deck, is_deck_url, normalize_boards, say_boards
 from .paths import DUPLEX_OFFSET_FILE, NOTES_NAME, SCM, cache_dir, out_root
 from .sidecar import RunInfo
 from .testcards import write_test_cards
@@ -43,7 +43,7 @@ class BuildOptions:
     deck: str | None = None
     fmt: str = "mtga"
     out_parent: Path = field(default_factory=out_root)
-    board: str = "main"
+    boards: list[str] = field(default_factory=lambda: ["main"])  # a deck URL's boards (decks.BOARDS)
     duplex_dfc: bool = True
     fancy_art: bool = False  # --fancy-art: showcase/extra art for lines without a printing
     alt_names: bool = False  # --alt-names: rank printings with another name on the card (printings.py)
@@ -73,6 +73,9 @@ class BuildOptions:
         """What manifest.rebuild needs to re-derive the sheets of this run later."""
         return {
             "fmt": self.fmt,
+            # A deck URL's boards. The decklist saved in the run folder holds every board's lines, so a
+            # rebuild reads them from it; this says which they were.
+            "boards": list(self.boards),
             "duplex_dfc": self.duplex_dfc,
             "fancy_art": self.fancy_art,
             "alt_names": self.alt_names,
@@ -123,7 +126,9 @@ def resolve_deck(opts: BuildOptions) -> ResolvedDeck:
     if not opts.deck:
         raise BuildError("no decklist given")
     if is_deck_url(opts.deck):
-        fetched = fetch_deck(opts.deck, opts.board)
+        fetched = fetch_deck(opts.deck, opts.boards)
+        for note in fetched.notes:
+            warn(f"warning: {note}")
         name = fetched.file_stem
         if opts.tokens_only:
             name += "-tokens"
@@ -133,6 +138,20 @@ def resolve_deck(opts: BuildOptions) -> ResolvedDeck:
     if not path.is_file():
         raise BuildError(f"decklist not found: {opts.deck}")
     path = path.resolve()
+    boards = normalize_boards(opts.boards)
+    if extra := [b for b in boards if b != "main"]:
+        # A decklist has no boards: the engine reads every line of it, a Sideboard section included.
+        whole = f"a decklist file prints every line in it ({path.name})"
+        if "main" not in boards:
+            raise BuildError(
+                f"--board {','.join(extra)}: only Moxfield and Archidekt deck URLs have boards; {whole}, "
+                "so leave --board out"
+            )
+        adds = "add" if len(extra) > 1 else "adds"
+        warn(
+            f"warning: only Moxfield and Archidekt deck URLs have boards, "
+            f"so {say_boards(extra)} {adds} nothing: {whole}"
+        )
     name = path.stem + ("-tokens" if opts.tokens_only else "")
     return ResolvedDeck(name, path, opts.fmt)
 
@@ -579,8 +598,9 @@ def run_build(opts: BuildOptions) -> BuildResult:
     if deck.fetched is not None:
         deck.path = out / f"{name}.txt"
         deck.path.write_text(deck.fetched.text)
+        boards = ", ".join(f"{b} {len(lines)}" for b, lines in deck.fetched.sections.items())
         log(
-            f"{deck.fetched.source}: {deck.fetched.name!r} [{deck.fetched.board}] — {len(deck.fetched.lines)} entries → {deck.path}"
+            f"{deck.fetched.source}: {deck.fetched.name!r} [{boards}] — {len(deck.fetched.lines)} entries → {deck.path}"
         )
 
     if opts.dry_run:

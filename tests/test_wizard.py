@@ -193,6 +193,26 @@ def test_the_fill_box_asks_for_the_filler_deck(monkeypatch, built, printed):
     assert (built[0].deck, built[0].fill) == ("decks/x.txt", "https://moxfield.com/decks/abc")
 
 
+@pytest.mark.parametrize(
+    ("ticked", "boards"),
+    [
+        ([], ["main"]),
+        (["side"], ["main", "side"]),
+        (["considering"], ["main", "considering"]),
+        (["side", "considering", "basics"], ["main", "side", "considering"]),
+    ],
+)
+def test_the_board_boxes_add_the_sideboard_and_the_considering_cards(
+    monkeypatch, built, printed, ticked, boards
+):
+    asked = script(monkeypatch, "make", ticked, "https://moxfield.com/decks/abc", False, False, "quit")
+    start()
+    assert built[0].boards == boards
+    options = next(titles for kind, _, titles in asked if kind == "checkbox")
+    assert "also the sideboard (Moxfield and Archidekt decks)" in options
+    assert "also the considering cards (Moxfield and Archidekt decks)" in options
+
+
 def test_the_test_sheet_asks_for_no_deck_and_prints_on_plain(monkeypatch, built, printed, cuts):
     asked = script(monkeypatch, "make", ["test"], True, True, False, "quit")
     start()
