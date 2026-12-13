@@ -92,6 +92,46 @@ sheet ("the top-right mark"). The debugger needs millimetres, sensor levels and 
 on the terminal and the numbers in the session log beside it (`detail`), and keep both when writing
 a new stop.
 
+**A threshold measured on one sheet belongs to that sheet.** The debug sensor's ink and halfway
+levels were measured on one laminated sheet (2026-11-11), and two later sheets whose marks printed
+fainter failed ten times in a row although the sensor was over every mark (2026-12-13). Judge a
+mark against what its own sheet reads beside it, and hold the check after a fit to the same standard
+the search used to find the marks: a check stricter than the search refuses fits the search got
+right. A fallback added to one sensor path belongs on the other too.
+
+## 2026-12-13: faint marks at the top of two laminated sheets failed registration ten times
+
+After about 17 laminated sheets cut that evening, two new sheets failed registration on every try,
+in two ways: "Couldn't find the top-right mark" (six times) and "The marks don't read where the
+sensor found them" (four times). Jonas had watched the head sit over every mark. He dimmed the room
+light, which changed nothing: the sensor has its own light.
+
+The code was the same commit (8b98216) that had cut the nine sheets before, so the sheets were the
+input that changed. Comparing each mark's levels across the session logs in output/cut (`survey`,
+`check` and `quiet` events) showed it at once. On the 17 good sheets the top-right L's legs read
+104-149 a2 and the square 68-107. On the two failing sheets the legs read 193-316 beside paper at
+316-450, and the square 132-224. The bottom-left L read as dark as ever. A leg at 0.55-0.7 of its
+paper never reaches the survey's halfway cut, (100 + paper) / 2, so `survey.line` dropped it. On
+one try the search then ran 5 mm on and took the paper's edge inside the pouch (about 1 mm wide and
+dark) for the upright leg, and found no level leg beside it. When the survey did find every mark
+(203.00 x 279.00 mm apart, 0.02°), `check_marks` re-read each leg at the fitted centre and wanted
+ink, under half the paper. The legs read "between", and the faint-leg fallback that check had for
+TB63 was switched off for a2, on the assumption that a2 contrast is always strong.
+
+What printed the marks faint at the top is not known: the print fading there, or cloudy laminate.
+
+The lesson: see "A threshold measured on one sheet belongs to that sheet" above.
+
+What changed (3c645e1): in `survey.A2_MODE` a leg that stands out from the paper but never reaches
+halfway is measured against its own darkest reading, so its edges lie halfway between that and the
+paper. `check_marks` passes a faint leg on a2 when its darkest reading is under `sensing.A2_FAINT`
+(0.75) of the blank paper 1.25 mm off it on both sides. The failing session's own readings, replayed
+through the new search, find both top-right legs about 1.3 mm wide where the print puts them, and the
+next try on the Cameo cut the sheet. The refusal now names the mark ("The sensor found every mark,
+but a second look didn't confirm the top-right mark"). A sheet whose legs read fainter than 0.75 of
+their paper still stops, and the paper's edge still passes the leg-width filter when no real leg
+comes first.
+
 ## 2026-12-13: the Cameo switched off mid-run crashed the cut
 
 Jonas reported a crash when the Cameo disconnected or was switched off in the middle of a run. No
