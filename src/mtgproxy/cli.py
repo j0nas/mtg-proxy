@@ -37,7 +37,7 @@ from .cache import ImageCache
 from .decks import DeckError, is_double_sided, normalize_boards
 from .layout import NOMINAL_CARDS, LayoutError
 from .manifest import ManifestError
-from .paths import NOTES_NAME, SCM, SIDECAR_NAME, cache_dir, out_root
+from .paths import NOTES_NAME, SCM, cache_dir, out_root
 from .sidecar import RunInfo, find_run, find_sidecar, runs_parent
 
 app = typer.Typer(
@@ -615,15 +615,12 @@ def cut(
     _fresh(allow_stale)
     if preset is not None and preset not in cutting.BUILT_IN:
         fail(f"--preset must be one of {', '.join(cutting.BUILT_IN)}, got {preset!r}")
-    plain = False
+    no_run = False
     if _cut_menu_wanted(ctx):
-        here = Path.cwd()
-        picked = cutmenu.ask(
-            here if (here / SIDECAR_NAME).is_file() else runs_parent(), "Bluetooth" if ble else "USB"
-        )
+        picked = cutmenu.ask("Bluetooth" if ble else "USB")
         if picked is None:
             raise typer.Exit()
-        run, plain, preset = picked.run, picked.run is None, picked.preset
+        no_run, preset = True, picked.preset
         dry_run, proof, probe = (picked.mode == m for m in ("dry-run", "proof", "probe"))
         slots = cutmenu.say(picked.slots)
     params = {k: v for k, v in given.items() if k not in ("ctx", "scan", "allow_stale")}
@@ -631,7 +628,7 @@ def cut(
         **{
             **params,
             "run": run,
-            "plain": plain,
+            "no_run": no_run,
             "preset": preset,
             "dry_run": dry_run,
             "proof": proof,
@@ -643,7 +640,7 @@ def cut(
 
 def cut_flow(
     run: Path | None = None,
-    plain: bool = False,
+    no_run: bool = False,
     preset: str | None = None,
     force: int | None = None,
     speed: int | None = None,
@@ -680,14 +677,16 @@ def cut_flow(
     verbose: bool = False,
 ) -> None:
     """Cut a sheet and then watch the mat for the next, as `cut` does once its menu is answered. The
-    defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit.
+    defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit. ``no_run``:
+    read no run.json, not even this folder's, for the cut menu's cuts, which go by the paper alone.
+    Otherwise a run.json (``run``, else this folder's) gives the paper's preset and the printed marks.
 
     At a terminal a stop at the machine is recovered from (``_after_stop``): with nothing cut, the
     same job starts again once the sheet is reloaded; after part of the cut, a menu offers the cards
     not cut yet. From a script any stop exits 1."""
     tell.verbose = verbose
     info: RunInfo | None = None
-    sidecar = None if plain else find_sidecar(run)
+    sidecar = None if no_run else find_sidecar(run)
     if sidecar is not None:
         info = RunInfo.read(sidecar)
         if info.registration != "3":
@@ -703,8 +702,6 @@ def cut_flow(
             )
     elif run is not None:
         fail(f"no run.json at {run}")
-    elif not plain:
-        tell.line("No run.json here: cutting a plain 3x3 sheet with the default settings", warn=True)
     if preset is None:
         preset = cutting.preset_for(info.paper if info else None)
         if info and info.paper:
@@ -732,7 +729,7 @@ def cut_flow(
         connection="ble" if ble else "usb", ble_name=ble_name,
         svg=svg, dry_run=dry_run,
         reg_length=reg_length, reg_thickness=reg_thickness, reg_inset=reg_inset,
-        label=info.name if info else None,
+        paper=preset, run=info.name if info else None,
         probe=probe, sense=sense, diagnose=diagnose, check=not no_check, register=register or ("scan" if no_check else "sensor"), proof=proof, scan_starts=[parse_start(v) for v in scan_start or []] or None,
         proof_targets=[parse_target(v) for v in proof_target] if proof_target else None,
         proof_target_size=proof_target_size, proof_from=proof_from,

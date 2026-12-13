@@ -1,9 +1,12 @@
 """Cut a printed sheet on the Cameo 5 Alpha with our own driver (``mtgproxy.cameo``).
 
-Every sheet has 3-mark registration (the square top-left, L marks top-right and bottom-left),
-scanned with TB123. The mark frame comes from the same layouts.json that placed the marks in the
-PDF, and the blade settings come from a preset (laminate, plain paper or foil), the sheet's by default
-(``preset_for``), each overridable by a plain flag. The operator's saved changes to a preset (a duller
+Every proxy sheet is the same 3x3 (layout.py), with 3-mark registration (the square top-left, L
+marks top-right and bottom-left), so a cut depends only on the paper it is printed on, never on the
+deck: the cut menu picks the paper, and the session log and the job's headline are named by it and
+the time ("Cutting a laminated 3x3, sheet 2", output/cut/laminate-3x3.<time>.session.jsonl). The
+mark frame comes from the same layouts.json that placed the marks in the PDF, and the blade settings
+come from the paper's preset (laminate, plain paper or foil; ``preset_for`` when a run.json gives
+the paper), each overridable by a plain flag. The operator's saved changes to a preset (a duller
 blade wants more force) live in data/blade.json and apply on top of the built-in ones (``presets``).
 
 A stop is a ``CutError`` that says how far it got (``stage``): before the machine, at the machine with
@@ -192,6 +195,13 @@ def blade_changes(name: str) -> str | None:
 
 # The sheet's paper (run.json) -> its preset when --preset isn't given.
 PRESET_FOR_PAPER = {"holo": "foil"}
+# Each preset's paper as the operator calls the sheet: "Cut a laminated 3x3", the job's headline.
+PAPER_WORDS = {"laminate": "laminated", "foil": "foil", "paper": "plain paper"}
+
+
+def sheet_name(preset: str) -> str:
+    """'a laminated 3x3': the 3x3 printed on the paper ``preset`` cuts."""
+    return f"a {PAPER_WORDS.get(preset, preset)} 3x3"
 
 
 def preset_for(paper: str | None) -> str:
@@ -244,7 +254,10 @@ class CutOptions:
     # from the top and bottom; an --svg sheet must give it.
     reg_inset: float | None = None
     out_dir: Path = field(default_factory=lambda: ROOT / "output" / "cut")
-    label: str | None = None  # deck name, for log/transcript file names
+    # The preset of the 3x3's paper, which names its session log and headline ("laminate-3x3.<time>",
+    # "a laminated 3x3"), and the run.json's name when one was read (--run), logged with the job.
+    paper: str = "laminate"
+    run: str | None = None
     probe: bool = False  # scan and query the machine, cut nothing (see cameo.driver.probe)
     sense: bool = False  # scan, then read the marks back with the sensor; cut nothing (cameo.sensing)
     check: bool = True  # read the marks with the sensor before and after the scan; stop on a misread
@@ -475,13 +488,14 @@ def run_cut(o: CutOptions) -> int:
 
     # 1. Cut geometry from the card-maker's own layout engine (same source as the PDF).
     if o.svg is None:
-        name = o.label or "3x3"
+        name, called = f"{o.paper}-3x3", sheet_name(o.paper)
         svg = o.out_dir / f"{name}.svg"
         geom = layout.build_cut_svg(svg, o.slots)
     else:
         if not o.svg.is_file():
             raise CutError(f"SVG not found: {o.svg}", stage="job")
         svg, name = o.svg, o.svg.stem
+        called = name
         geom = svg_geometry(svg)
     if o.reg_inset is not None:
         geom = with_inset(geom, o.reg_inset)
@@ -516,7 +530,9 @@ def run_cut(o: CutOptions) -> int:
     if o.slots is not None:
         what = f"slot{'s' if len(o.slots) > 1 else ''} {layout.say_slots(o.slots)} of {geom.cards}"
     settings = [
-        f"{name}: {what} (3x3)" if o.svg is None else f"{name}: {what}",
+        (f"{what} (3x3)" + (f", run.json of {o.run}" if o.run else ""))
+        if o.svg is None
+        else f"{name}: {what}",
         "3-mark registration (marks inset "
         + f"{frame.inset:g} mm"
         + ("" if frame.inset_y is None else f", {frame.inset_y:g} mm top and bottom")
@@ -540,8 +556,8 @@ def run_cut(o: CutOptions) -> int:
         log_path = o.out_dir / f"{name}.{stamp}-{n}.session.jsonl"
     log = session.SessionLog(log_path, echo=tell.line)
     log("versions", **freshness.versions())  # what cut this sheet, for when a cut goes wrong
-    head = headline(o, name, what, bool(job.scores))
-    log("job", headline=head, settings=settings)
+    head = headline(o, called, what, bool(job.scores))
+    log("job", headline=head, settings=settings, **({"run": o.run} if o.run else {}))
     tell.headline(head, "\n".join(settings))
     if not o.scores:
         from .cameo import geometry
@@ -695,7 +711,7 @@ def lost_message(
 
 
 def headline(o: CutOptions, name: str, what: str, scored: bool) -> str:
-    """The job in a line: 'Cutting bun-ball, sheet 2: 9 cards, laminate blade, 3 passes'."""
+    """The job in a line: 'Cutting a laminated 3x3, sheet 2: 9 cards, laminate blade, 3 passes'."""
     if o.probe or o.sense or o.diagnose:
         mode = "Probing" if o.probe else "Sensing" if o.sense else "Diagnosing"
         return f"{mode} {name}: the marks are read, nothing is cut"

@@ -123,7 +123,7 @@ def test_make_flows_into_print_and_cut_with_the_run_carried_along(
         True,  # print now?
         True,  # confirm the queue
         True,  # cut now?
-        "default",  # the cut menu (cut_flow is stubbed, so the job ends there)
+        "laminate",  # the cut menu (cut_flow is stubbed, so the job ends there)
         "quit",
     )  # fmt: skip
     start()
@@ -139,15 +139,15 @@ def test_make_flows_into_print_and_cut_with_the_run_carried_along(
     )
     assert printed == [("newdeck.pdf", "glossy")]
     assert len(cuts) == 1
-    assert cuts[0]["run"] == proxies_root / "newdeck" / "run.json" and cuts[0]["preset"] is None
+    assert (cuts[0]["no_run"], cuts[0]["preset"]) == (True, "laminate")  # the cut goes by the paper
     assert "Print it now?" in asked.messages() and "Cut it now?" in asked.messages()
-    # the cut menu's first question offers this run, not another
+    # the cut menu's first line is the paper this run was printed on
     cut_q = next(t for k, m, t in asked if m == "Cut:")
-    assert cut_q[0].startswith("Cut newdeck: 9 cards")
+    assert cut_q[0] == "Cut a laminated 3x3 · Bluetooth"
 
 
 def test_skipping_print_still_offers_the_cut(monkeypatch, built, printed, cuts):
-    script(monkeypatch, "make", ["main"], "decks/x.txt", False, True, "default", "quit")
+    script(monkeypatch, "make", ["main"], "decks/x.txt", False, True, "laminate", "quit")
     start()
     assert printed == [] and len(cuts) == 1
 
@@ -249,7 +249,7 @@ def test_the_test_sheet_asks_for_no_deck_and_prints_on_plain(monkeypatch, built,
 def test_the_foil_box_builds_a_foil_run_that_prints_on_the_holo_queue_and_cuts_as_foil(
     monkeypatch, built, printed, cuts, proxies_root
 ):
-    asked = script(monkeypatch, "make", ["main", "foil"], "decks/x.txt", True, True, True, "default", "quit")
+    asked = script(monkeypatch, "make", ["main", "foil"], "decks/x.txt", True, True, True, "foil", "quit")
     start()
     opts = built[0]
     assert opts.foil and not opts.duplex_dfc and opts.paper == "holo"  # each face its own sticker
@@ -258,8 +258,8 @@ def test_the_foil_box_builds_a_foil_run_that_prints_on_the_holo_queue_and_cuts_a
     )
     assert printed == [("newdeck.pdf", "holo")]
     cut_q = next(t for k, m, t in asked if m == "Cut:")
-    assert cut_q[0].startswith("Cut newdeck: 9 cards (foil) · foil ·")
-    assert cuts[0]["preset"] is None  # cut_flow takes the sheet's, foil
+    assert cut_q[:2] == ["Cut a foil 3x3 · Bluetooth", "Cut a laminated 3x3 · Bluetooth"]
+    assert cuts[0]["preset"] == "foil"
 
 
 def test_a_build_that_fails_says_so_and_returns_to_the_menu(monkeypatch, capsys):
@@ -311,14 +311,18 @@ def test_print_with_no_runs_says_so(monkeypatch, proxies_root, printed, capsys):
 
 # --- cut ---------------------------------------------------------------------------------------
 def test_cut_from_the_menu_runs_the_chosen_job(monkeypatch, proxies_root, cuts):
-    sidecar = make_run(proxies_root, "mydeck")
-    script(monkeypatch, "cut", "choose", str(sidecar), "paper", "dry-run", "quit")
+    make_run(proxies_root, "mydeck")
+    script(monkeypatch, "cut", "options", "dry-run", "paper", "quit")
     start()
     assert len(cuts) == 1
     k = cuts[0]
-    assert (k["run"], k["plain"], k["preset"], k["dry_run"], k["proof"], k["probe"]) == (
-        sidecar, False, "paper", True, False, False,
-    )  # fmt: skip
+    assert (k["no_run"], k["preset"], k["dry_run"], k["proof"], k["probe"]) == (
+        True,
+        "paper",
+        True,
+        False,
+        False,
+    )
 
 
 def test_quitting_the_cut_menu_cuts_nothing(monkeypatch, proxies_root, cuts):
@@ -435,7 +439,7 @@ def test_the_duplex_step_puts_the_ticked_runs_together_and_flows_into_print_and_
         monkeypatch,
         "duplex", [str(duplex_runs["c"]), str(duplex_runs["a"])],
         True, True,  # print now? the queue
-        True, "default",  # cut now? the cut menu
+        True, "laminate",  # cut now? the cut menu
         "quit",
     )  # fmt: skip
     start()
@@ -450,7 +454,7 @@ def test_the_duplex_step_puts_the_ticked_runs_together_and_flows_into_print_and_
     assert "Which PDF?" not in asked.messages()  # a run of double-faced cards only
     assert printed == [("duplex-new-duplex.pdf", "glossy")]
     assert "manual duplex, long-edge flip" in capsys.readouterr().out
-    assert cuts[0]["run"] == proxies_root / "duplex-new" / "run.json"
+    assert cuts[0]["preset"] == "laminate"
 
 
 def test_the_duplex_step_wants_two_runs(monkeypatch, duplex_runs, combined, capsys):
@@ -567,8 +571,15 @@ def test_the_build_summary_points_at_mtg_proxy(proxies_root, capsys):
     assert "mtg-proxy notes mydeck" in out and "cut-proxies" not in out and "make-proxies" not in out
 
 
-def test_cutmenu_defaults_to_a_run_it_is_given_even_outside_the_folder(monkeypatch, tmp_path):
-    sidecar = make_run(tmp_path / "elsewhere", "far")
+def test_the_cut_after_a_print_puts_that_runs_paper_first_whatever_was_made_since(
+    monkeypatch, proxies_root, cuts
+):
+    foil = make_run(proxies_root, "shiny", paper="holo")
+    later = make_run(proxies_root, "glossy")
+    os.utime(foil, (1, 1))  # the glossy run is the newest
     asked = script(monkeypatch, "quit")
-    assert cutmenu.ask(tmp_path / "nothing", "Bluetooth", sidecar) is None
-    assert asked[0][2][0].startswith("Cut far: 9 cards")
+    assert cutmenu.ask("Bluetooth", cutmenu.sheet_preset(foil)) is None
+    assert asked[0][2][0] == "Cut a foil 3x3 · Bluetooth"
+    asked = script(monkeypatch, "quit")
+    assert cutmenu.ask("Bluetooth") is None  # the newest run decides
+    assert asked[0][2][0] == "Cut a laminated 3x3 · Bluetooth" and later.is_file()

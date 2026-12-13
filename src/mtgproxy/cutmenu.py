@@ -1,11 +1,13 @@
-"""The menu a bare ``mtg-proxy cut`` shows at a terminal (and the wizard's Cut step, with its run preselected).
+"""The menu a bare ``mtg-proxy cut`` shows at a terminal, and the wizard's Cut step.
 
-Enter on the first question cuts the default: this folder's run.json, else the newest run
-below it, or a plain A4 sheet (standard cards, the default layout) when there is none, with the
-sheet's preset (foil for a foil run, else laminate). "Choose…" asks
-which run, which preset and what to do (cut, only some slots, proof first, dry run, probe). "Blade
+Every proxy sheet is the same 3x3 (layout.py), so the menu asks for the paper, not the deck. Enter
+on the first question cuts a laminated 3x3, or a foil one when the newest run is foil
+(``newest_preset``; the wizard's cut after a print puts that run's paper first). The other paper is
+the second line. "Options…" asks what to do (cut every card, only some slots, a proof cut first, a
+dry run or a probe), then the paper, plain paper for calibration sheets among them. "Blade
 settings…" changes a preset's force, speed, depth or passes for every cut after (``edit_blade``,
 saved in data/blade.json). The connection is never asked: Bluetooth LE unless ``--usb`` is given.
+No run.json is read: a cut names its session log and headline by the paper and the time.
 
 After every cut at a terminal, however it was started, cut-proxies watches the mat: unloading
 it and loading the next sheet starts that sheet by itself (cli._await_next_sheet). Enter instead
@@ -31,6 +33,7 @@ from questionary import Choice
 from .cutting import (
     BLADE_RANGES,
     BUILT_IN,
+    PAPER_WORDS,
     SLOTS_HELP,
     blade_changes,
     blade_line,
@@ -41,14 +44,15 @@ from .cutting import (
     reset_blade,
     save_blade,
     saved_blades,
+    sheet_name,
 )
 from .layout import say_slots
 from .paths import SIDECAR_NAME
-from .sidecar import RunInfo
+from .sidecar import RunInfo, newest_run, runs_parent
 
-PLAIN = "plain A4 sheet: standard cards, 3x3"
+CUTS = ("laminate", "foil")  # the papers the first question cuts at once
 MODES = {
-    "cut": "cut",
+    "cut": "cut every card",
     "slots": "cut only some of the sheet's nine cards (asks which)",
     "proof": "a proof cut on a printed target first, then y cuts / r rescans / q stops (first sheet only)",
     "dry-run": "dry run: no machine, checks the job",
@@ -58,8 +62,7 @@ MODES = {
 
 @dataclass
 class Picked:
-    run: Path | None  # run.json to cut; None = the plain sheet
-    preset: str | None = None  # None = the sheet's (cutting.preset_for)
+    preset: str  # the paper's: laminate, foil or paper
     mode: str = "cut"  # a key of MODES
     slots: tuple[int, ...] | None = None  # mode "slots": which; None = all
 
@@ -79,8 +82,14 @@ def sheet_preset(sidecar: Path | None) -> str:
         return preset_for(None)
 
 
+def newest_preset() -> str:
+    """The preset of the newest run's paper (sidecar.newest_run in sidecar.runs_parent): foil just
+    after a foil sheet was made, else laminate."""
+    return sheet_preset(newest_run(runs_parent()))
+
+
 def describe(sidecar: Path) -> str | None:
-    """One line for the menu; None when run.json can't be read."""
+    """One line for the wizard's run lists; None when run.json can't be read."""
     try:
         i = RunInfo.read(sidecar)
     except (OSError, ValueError, TypeError):
@@ -88,48 +97,51 @@ def describe(sidecar: Path) -> str | None:
     return f"{i.name}: {i.cards} cards" + (" (foil)" if i.paper == "holo" else "")
 
 
-def ask(where: Path, via: str, run: Path | None = None) -> Picked | None:
-    """Ask at the terminal; None when the operator quits. Ctrl-C raises KeyboardInterrupt.
-    ``run`` (a run.json) is the default sheet when the caller has one in hand, as the wizard after a print."""
-    runs = runs_below(where)
-    if run is not None and run not in runs and describe(run):
-        runs.insert(0, run)
-    here = where / SIDECAR_NAME
-    default = Picked(run or (here if here in runs else (runs[0] if runs else None)))
-    sheet = describe(default.run) if default.run else PLAIN
-    own = sheet_preset(default.run)
+def ask(via: str, first: str | None = None) -> Picked | None:
+    """Ask at the terminal; None when the operator quits. Ctrl-C raises KeyboardInterrupt. ``first``
+    is the preset whose paper goes first, so that Enter cuts it: the newest run's when None."""
+    first = first or newest_preset()
+    cuts = sorted(CUTS, key=lambda n: n != first)
     while True:
-        changed = blade_changes(own)
-        first = _select(
+        pick = _select(
             "Cut:",
             [
-                Choice(f"Cut {sheet} · {own}{' as saved' if changed else ''} · {via}", "default"),
-                Choice("Choose run, preset, mode…", "choose"),
-                Choice("Blade settings: force, speed, depth, passes…", "blade"),
+                *(Choice(f"Cut {sheet_name(n)} · {via}", n) for n in cuts),
+                Choice("Options: slots, proof, dry run…", "options"),
+                Choice("Blade settings: more force for a dull blade", "blade"),
                 Choice("Quit", "quit"),
             ],
         )
-        if first != "blade":
+        if pick != "blade":
             break
-        edit_blade(first=own)
-    if first == "default":
-        return default
-    if first == "quit":
+        edit_blade(first=cuts[0])
+    if pick == "quit":
         return None
-    # The default sheet first, so Enter keeps it.
-    sheets = [Choice(describe(p), str(p)) for p in runs]
-    plain = Choice(PLAIN, "")
-    sheets = [*sheets, plain] if default.run else [plain, *sheets]
-    run = _select("Sheet:", sheets)
-    own = sheet_preset(Path(run) if run else None)
-    preset = _select("Preset:", preset_choices(own))  # the sheet's own preset first, so Enter keeps it
-    mode = _select("Mode:", [Choice(title, key) for key, title in MODES.items()])
+    if pick != "options":
+        return Picked(pick)
+    mode = _select("Options:", [Choice(title, key) for key, title in MODES.items()])
+    preset = _select("Paper:", paper_choices(cuts[0]))
     slots = None
     if mode == "slots":
         slots = ask_slots()
         if slots is None:
             return None
-    return Picked(Path(run) if run else None, preset, mode, slots)
+    return Picked(preset, mode, slots)
+
+
+def paper_choices(first: str) -> list[Choice]:
+    """A choice per paper, ``first`` first and plain paper last, each with its preset's blade as it
+    now cuts."""
+    now = presets()
+    also = {"paper": ", calibration sheets"}
+    return [
+        Choice(
+            f"{PAPER_WORDS[n]}{also.get(n, '')}: {n} blade, {blade_line(p)}"
+            + (" (saved)" if blade_changes(n) else ""),
+            n,
+        )
+        for n, p in sorted(now.items(), key=lambda kv: (kv[0] != first, kv[0] not in CUTS))
+    ]
 
 
 def preset_choices(first: str) -> list[Choice]:

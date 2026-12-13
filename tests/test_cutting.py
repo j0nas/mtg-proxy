@@ -263,7 +263,7 @@ def test_a_stop_at_the_proof_cut_says_how_far_the_targets_are_cut_and_a_retry_ta
     assert o.proof_from == 1
     monkeypatch.setattr(cutting, "dry_confirm", lambda round_, rescan, tick=None: "y")
     assert cutting.run_cut(o) == 0 and o.proof_from == 2  # the retry traced target 2
-    transcript = (tmp_path / "3x3.cmds").read_text("latin1")
+    transcript = (tmp_path / "laminate-3x3.cmds").read_text("latin1")
     assert "FX10,1\x03TJ0\x03!5,1" in transcript  # with proof.BLADE
 
 
@@ -285,7 +285,7 @@ def test_a_sheet_printed_before_proof_targets_is_refused_for_proof(monkeypatch, 
         and "olddeck was printed before its sheets carried proof targets" in result.output
     )
     o = cut_options(monkeypatch, "--dry-run")  # without --proof it cuts
-    assert (o.label, o.proof) == ("olddeck", False)
+    assert (o.run, o.proof) == ("olddeck", False)
 
 
 def test_a_retry_on_the_same_sheet_takes_the_next_target_and_the_next_sheet_its_first(monkeypatch, tmp_path):
@@ -326,7 +326,7 @@ def test_a_run_is_cut_with_the_3x3_marks(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     write_run(tmp_path, "test-sheet")
     o = cut_options(monkeypatch, "--dry-run")
-    assert (o.label, o.svg, o.reg_length, o.reg_inset) == ("test-sheet", None, None, None)
+    assert (o.run, o.paper, o.svg, o.reg_length, o.reg_inset) == ("test-sheet", "laminate", None, None, None)
 
 
 def test_a_4_mark_run_is_refused(monkeypatch, tmp_path):
@@ -345,7 +345,7 @@ def test_a_4_mark_run_is_refused(monkeypatch, tmp_path):
 def test_a_plain_sheet_is_a_3x3_and_takes_no_layout_paper_or_card(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # no run.json
     o = cut_options(monkeypatch, "--dry-run")
-    assert (o.label, o.svg, o.reg_inset) == (None, None, None)
+    assert (o.run, o.paper, o.svg, o.reg_inset) == (None, "laminate", None, None)
     for flag in (["--layout", "3x3"], ["-p", "a4"], ["-c", "standard"]):
         result = CliRunner().invoke(cli.app, ["cut", *flag, "--dry-run"])
         assert result.exit_code == 2 and "No such option" in result.output
@@ -361,18 +361,19 @@ def test_the_menu_names_a_run(tmp_path):
 def test_a_3x3_dry_run_scans_its_own_frame(tmp_path, capsys, monkeypatch):
     """The whole job against the stand-in: the frame, leg length and SVG are the 3x3 layout's."""
     monkeypatch.setattr(tell, "verbose", True)
-    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, label="t")
+    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path)
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
-    assert "t: 9 cards (3x3)\n" in out
+    assert "Dry run of a laminated 3x3: 9 cards, laminate blade, 3 passes\n" in out
+    assert "      9 cards (3x3)\n" in out
     assert (
         "3-mark registration (marks inset 3.5 mm, 9 mm top and bottom, 203 x 279 mm apart, 6 x 1 mm)\n" in out
     )
     assert "scan starts at (11, 1) mm, 2 mm into the square" in out
-    sent = (tmp_path / "t.cmds").read_bytes().decode().split("\x03")
+    sent = (tmp_path / "laminate-3x3.cmds").read_bytes().decode().split("\x03")
     # Legs 6 mm (TB51 in 1/20 mm), then TB123 with the frame's height and width and the start.
     assert "TB51,120" in sent and "TB123,5580,4060,220,20" in sent
-    assert (tmp_path / "t.svg").read_text().count("<path ") == 9
+    assert (tmp_path / "laminate-3x3.svg").read_text().count("<path ") == 9
     assert not (tmp_path / "scan-start.json").exists()
 
 
@@ -417,69 +418,89 @@ def menu(monkeypatch, *answers):
     return asked
 
 
-def test_enter_cuts_this_folders_run_with_laminate_over_bluetooth(monkeypatch, tmp_path):
+def test_enter_cuts_a_laminated_3x3_over_bluetooth_and_reads_no_run_json(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    write_run(tmp_path, "mydeck")
-    asked = menu(monkeypatch, "default", "done")
+    write_run(tmp_path, "mydeck")  # a deck folder: the cut no longer depends on its run
+    asked = menu(monkeypatch, "laminate", "done")
     o = cut_options(monkeypatch)
-    assert asked[0][1][0] == "Cut mydeck: 9 cards · laminate · Bluetooth"
-    assert (o.label, o.connection) == ("mydeck", "ble")
+    assert asked[0] == (
+        "Cut:",
+        [
+            "Cut a laminated 3x3 · Bluetooth",
+            "Cut a foil 3x3 · Bluetooth",
+            "Options: slots, proof, dry run…",
+            "Blade settings: more force for a dull blade",
+            "Quit",
+        ],
+    )
+    assert (o.paper, o.run, o.connection, o.paper_at) == ("laminate", None, "ble", cutting.LAMINATED_AT)
     assert (o.force, o.passes, o.dry_run, o.proof, o.probe) == (20, 3, False, False, False)
 
 
-def test_with_no_run_here_enter_cuts_the_newest_run_below(monkeypatch, tmp_path):
+def test_the_foil_line_cuts_with_the_foil_preset_where_a_foil_sheet_is_laid(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    menu(monkeypatch, "foil", "done")
+    o = cut_options(monkeypatch)
+    assert (o.paper, o.force, o.passes, o.paper_at, o.proof_cross) == ("foil", 7, 1, cutting.FOIL_AT, False)
+
+
+def test_foil_comes_first_when_the_newest_run_is_foil(monkeypatch, tmp_path, proxies_root):
     import os
 
-    monkeypatch.chdir(tmp_path)
-    old = write_run(tmp_path / "olddeck", "olddeck")
+    monkeypatch.chdir(tmp_path)  # nothing here or below: the proxies folder's runs
+    old = write_run(proxies_root / "glossy", "glossy")
     os.utime(old, (1, 1))
-    write_run(tmp_path / "otherdeck", "otherdeck")
-    asked = menu(monkeypatch, "default", "done")
+    write_run(proxies_root / "shiny", "shiny", paper="holo")
+    asked = menu(monkeypatch, "foil", "done")
     o = cut_options(monkeypatch)
-    assert asked[0][1][0] == "Cut otherdeck: 9 cards · laminate · Bluetooth"
-    assert o.label == "otherdeck"
+    assert asked[0][1][:2] == ["Cut a foil 3x3 · Bluetooth", "Cut a laminated 3x3 · Bluetooth"]
+    assert (o.paper, o.run) == ("foil", None)
+    os.utime(old, None)  # a glossy run made after it: laminate first again
+    asked = menu(monkeypatch, "laminate", "done")
+    cut_options(monkeypatch)
+    assert asked[0][1][0] == "Cut a laminated 3x3 · Bluetooth"
 
 
-def test_outside_a_deck_folder_the_menu_lists_the_proxies_folder(monkeypatch, tmp_path, proxies_root):
-    monkeypatch.chdir(tmp_path)  # nothing here or below
-    write_run(proxies_root / "built", "built")
-    asked = menu(monkeypatch, "default", "done")
-    o = cut_options(monkeypatch)
-    assert asked[0][1][0].startswith("Cut built: 9 cards")
-    assert o.label == "built"
-
-
-def test_with_no_run_anywhere_the_default_is_a_plain_a4_sheet(monkeypatch, tmp_path):
+def test_with_no_run_anywhere_laminate_comes_first(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    asked = menu(monkeypatch, "default", "done")
-    o = cut_options(monkeypatch)
-    assert asked[0][1][0].startswith("Cut plain A4 sheet")
-    assert o.label is None
+    asked = menu(monkeypatch, "laminate", "done")
+    cut_options(monkeypatch)
+    assert asked[0][1][0] == "Cut a laminated 3x3 · Bluetooth"
 
 
-def test_choose_picks_a_run_below_a_preset_and_a_mode(monkeypatch, tmp_path):
+def test_options_pick_a_mode_then_the_paper_plain_paper_among_them(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    sub = write_run(tmp_path / "otherdeck", "otherdeck")
-    asked = menu(monkeypatch, "choose", str(sub), "paper", "proof", "done")
+    asked = menu(monkeypatch, "options", "proof", "paper", "done")
     o = cut_options(monkeypatch)
-    assert asked[1][1][0].startswith("otherdeck: ")  # nothing here, so the newest run below is the default
-    assert (o.label, o.force, o.passes, o.proof, o.dry_run) == ("otherdeck", 10, 1, True, False)
+    assert [m for m, _ in asked[:3]] == ["Cut:", "Options:", "Paper:"]
+    assert asked[1][1][0] == "cut every card"
+    assert asked[2][1] == [
+        "laminated: laminate blade, force 20 · speed 25 · depth 5 · 3 passes",
+        "foil: foil blade, force 7 · speed 13 · depth 2 · 1 pass",
+        "plain paper, calibration sheets: paper blade, force 10 · speed 5 · depth 1 · 1 pass",
+    ]
+    assert (o.paper, o.force, o.passes, o.proof, o.dry_run, o.paper_at) == (
+        "paper",
+        10,
+        1,
+        True,
+        False,
+        (0.0, 0.0),
+    )
 
 
-def test_choose_plain_ignores_this_folders_run(monkeypatch, tmp_path):
+def test_a_dry_run_from_the_options_names_the_sheet_by_its_paper(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    write_run(tmp_path, "mydeck")
-    asked = menu(monkeypatch, "choose", "", "laminate", "dry-run")
+    menu(monkeypatch, "options", "dry-run", "laminate")
     o = cut_options(monkeypatch)
-    assert asked[1][1][0].startswith("mydeck:")  # this folder's run stays the default
-    assert (o.label, o.dry_run) == (None, True)
+    assert (o.paper, o.dry_run, o.run) == ("laminate", True, None)
 
 
 def test_usb_still_asks_and_says_so(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    asked = menu(monkeypatch, "default", "done")
+    asked = menu(monkeypatch, "laminate", "done")
     o = cut_options(monkeypatch, "--usb")
-    assert asked[0][1][0].endswith("· USB") and o.connection == "usb"
+    assert asked[0][1][:2] == ["Cut a laminated 3x3 · USB", "Cut a foil 3x3 · USB"] and o.connection == "usb"
 
 
 def test_any_other_flag_cuts_without_asking(monkeypatch, tmp_path):
@@ -532,7 +553,7 @@ def test_a_proofed_batch_proofs_its_first_sheet_only_unless_asked(monkeypatch, t
 
 def test_the_menu_flows_into_whats_next(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    asked = menu(monkeypatch, "default", "done")
+    asked = menu(monkeypatch, "laminate", "done")
     jobs, _ = cut_jobs(monkeypatch)
     assert len(jobs) == 1 and asked[1][0] == "Sheet 1 done:"
 
@@ -891,7 +912,7 @@ def test_a_dry_run_with_scored_folds_says_how_they_are_cut(tmp_path, capsys, mon
 @needs_engine
 def test_a_dry_run_pass_by_pass_says_so(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(tell, "verbose", True)
-    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, label="t", pass_by_pass=True)
+    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, pass_by_pass=True)
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
     assert "passes 3, pass by pass ·" in out and "Cutting, pass 3 of 3" in out and "scored line" not in out
@@ -943,7 +964,7 @@ def test_a_cameo_that_cant_be_reached_stops_in_plain_words_with_its_log(monkeypa
 
     monkeypatch.setattr(driver, "open_transport", unreachable)
     with pytest.raises(cutting.CutError, match="Can't find the Cameo over Bluetooth") as e:
-        cutting.run_cut(cutting.CutOptions(out_dir=tmp_path, label="t"))
+        cutting.run_cut(cutting.CutOptions(out_dir=tmp_path))
     assert e.value.log is not None and e.value.log.parent == tmp_path
     (error,) = [json.loads(r) for r in e.value.log.read_text().splitlines() if '"error"' in r]
     assert error["msg"].startswith("Can't find the Cameo")
@@ -1037,11 +1058,11 @@ def test_slots_number_the_3x3_row_by_row_from_the_top_left(tmp_path):
 
 @needs_engine
 def test_a_dry_run_of_some_slots_cuts_only_those_and_says_so(tmp_path, capsys):
-    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, label="t", slots=(5, 6, 7, 8, 9))
+    o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, slots=(5, 6, 7, 8, 9))
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
-    assert "Dry run of t: slots 5-9 of 9, laminate blade, 3 passes" in out
-    assert (tmp_path / "t.svg").read_text().count("<path ") == 5
+    assert "Dry run of a laminated 3x3: slots 5-9 of 9, laminate blade, 3 passes" in out
+    assert (tmp_path / "laminate-3x3.svg").read_text().count("<path ") == 5
 
 
 def test_after_some_slots_the_next_sheet_cuts_every_card_and_a_pass_keeps_them(monkeypatch, tmp_path):
@@ -1088,13 +1109,12 @@ def test_this_sheet_again_asks_which_slots_and_cuts_them_at_full_passes(monkeypa
     assert validate("5-9") is True and "no slot 12" in validate("12")
 
 
-def test_choose_cut_only_some_slots(monkeypatch, tmp_path):
+def test_options_cut_only_some_slots(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    run = write_run(tmp_path, "mydeck")
-    menu(monkeypatch, "choose", str(run), "laminate", "slots", "done")
+    menu(monkeypatch, "options", "slots", "laminate", "done")
     answer_text(monkeypatch, "1,4,7")
     o = cut_options(monkeypatch)
-    assert (o.label, o.slots, o.dry_run, o.proof) == ("mydeck", (1, 4, 7), False, False)
+    assert (o.paper, o.slots, o.dry_run, o.proof) == ("laminate", (1, 4, 7), False, False)
 
 
 def test_an_svg_sheets_menu_offers_no_slots(monkeypatch, tmp_path):
@@ -1171,14 +1191,14 @@ def test_the_blade_command_saves_a_change_and_shows_it(blade_file):
 def test_the_menus_blade_settings_save_a_change_before_the_cut(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     write_run(tmp_path, "mydeck")
-    asked = menu(monkeypatch, "blade", "laminate", "force", "done", "default", "done")
+    asked = menu(monkeypatch, "blade", "laminate", "force", "done", "laminate", "done")
     answer_text(monkeypatch, "+1")
     o = cut_options(monkeypatch)
     assert [m for m, _ in asked][:4] == [
         "Cut:", "Blade settings of which preset?", "laminate blade, force 20 · speed 25 · depth 5 · 3 passes, as built in:",
         f"laminate blade, force 21 · speed 25 · depth 5 · 3 passes (saved {datetime.date.today()}):",
     ]  # fmt: skip
-    assert asked[4][1][0] == "Cut mydeck: 9 cards · laminate as saved · Bluetooth"
+    assert asked[4][1][0] == "Cut a laminated 3x3 · Bluetooth"
     assert o.force == 21
 
 

@@ -19,7 +19,7 @@ jobs one at a time, for scripts and power use; piped, a bare `mtg-proxy` prints 
 
 ```
 mtg-proxy make      decklist -> ~/Desktop/proxies/<deck>/{<deck>.pdf, <deck>-duplex.pdf?, CUT-NOTES.md, run.json}
-mtg-proxy cut       cut a printed sheet on the Cameo; reads run.json from the deck folder
+mtg-proxy cut       cut a printed sheet on the Cameo; asks the paper (scripts: run.json or flags)
 mtg-proxy redo      queue miscuts / a skipped page of a run for reprinting (BACKLOG.txt)
 mtg-proxy backlog   show the queue, `backlog build` prints it as one sheet, `backlog drop` edits it
 mtg-proxy duplex    the double-faced cards of several runs as one run with one duplex sheet
@@ -189,9 +189,9 @@ On borderless printings that row is a dark rim, so the bleed shows as a band. `-
 replaces the outer 0.3 mm with the ring just inside first; `:0.5` sets the width, `all` does
 every card.
 
-Every output folder gets a `CUT-NOTES.md` for that run and a `run.json` that `mtg-proxy cut` reads,
-so it cuts the marks the sheet printed. `run.json` also holds the
-manifest: which printing sits on which page and slot of each PDF, which is what `redo` uses.
+Every output folder gets a `CUT-NOTES.md` for that run and a `run.json`, which records the paper and
+the marks the sheet printed (a scripted `mtg-proxy cut --run` checks them) and the manifest: which
+printing sits on which page and slot of each PDF, which is what `redo` uses.
 
 ### Your own card images
 
@@ -284,7 +284,7 @@ offset if it is off.
 paper. Each card is printed on the holo film, kiss-cut, peeled off and stuck on a bulk common.
 The run's `run.json` records `"paper": "holo"`, and the steps after the build follow it: printing
 goes to the PC's `Holographic sticker proxies` queue (Epson Ultra Glossy, High;
-`docs/printer-presets/`), and `mtg-proxy cut` takes the `foil` preset. Set the printer's own Thick
+`docs/printer-presets/`), and the cut menu puts "Cut a foil 3x3" first, with the `foil` preset. Set the printer's own Thick
 Paper setting and its longer drying time on its panel before printing. A double-faced card's faces
 print as two stickers, one for each side of the common. `--foil` refuses `--defer-partial` and
 `redo` refuses a foil run, because the backlog prints on glossy: put foil reprints in a decklist of
@@ -397,19 +397,34 @@ the back pages in the landscape page's own pixels.
 ## Cutting
 
 `mtg-proxy cut` drives the Cameo over Bluetooth LE (`--usb` for the cable) with its own driver,
-`src/mtgproxy/cameo/`, and scans the 3-mark registration every sheet is printed with (see
-Registration). It follows the sheet's `run.json`, which holds the PDFs and marks `mtg-proxy make`
-printed.
+`src/mtgproxy/cameo/`, and reads the 3-mark registration every sheet is printed with (see
+Registration). Every proxy sheet is the same 3x3 (see Sheet layout), so a cut depends on the paper
+the sheet is printed on and on nothing about the deck.
 
-Run bare at a terminal, `mtg-proxy cut` asks first. Enter cuts the default: this folder's
-`run.json`, else the newest run in `~/Desktop/proxies`, or a plain 3x3 sheet when there is none,
-with the sheet's preset (`foil` for a foil run, else `laminate`) over Bluetooth LE. "Choose…" picks
-another run, the preset, and
-cut, only some slots, proof first, dry run or probe. `--usb` and `--ble-name` keep the menu; any other flag, or a
-pipe, skips it and cuts as told.
+Run bare at a terminal, `mtg-proxy cut` asks first, as "Cut a sheet" in the `mtg-proxy` menu does:
+
+```
+Cut:
+❯ Cut a laminated 3x3 · Bluetooth
+  Cut a foil 3x3 · Bluetooth
+  Options: slots, proof, dry run…
+  Blade settings: more force for a dull blade
+  Quit
+```
+
+Enter cuts a laminated 3x3 with the `laminate` preset. When the newest run in `~/Desktop/proxies`
+is a foil run, the foil line comes first and Enter cuts it with `foil`; the wizard's "Cut it now?"
+after a print puts that run's paper first. "Options…" asks what to do (cut every card, only some
+slots, a proof cut first, a dry run or a probe), then the paper: laminated, foil, or plain paper for
+calibration sheets (`paper`). The menu reads no `run.json`: the session log and the job's line are
+named by the paper and the time (`output/cut/laminate-3x3.<date>-<time>.session.jsonl`, "Cutting a
+laminated 3x3, sheet 2"). `--usb` and `--ble-name` keep the menu; any other flag, or a pipe, skips it
+and cuts as told. Cut that way, `cut` reads a `run.json` when there is one (this folder's, or
+`--run`'s): its paper picks the preset, and the marks it printed are compared with this checkout's
+layout before anything moves.
 
 ```sh
-mtg-proxy cut                # menu; Enter cuts the newest run (from its run.json)
+mtg-proxy cut                # menu; Enter cuts a laminated 3x3 (a foil one after a foil run)
 mtg-proxy cut --run mydeck   # a named run in ~/Desktop/proxies, no menu
 mtg-proxy cut --preset paper # plain paper instead of laminate
 mtg-proxy cut --passes 4     # also --force/--speed/--depth, --x-off/--y-off
@@ -430,7 +445,7 @@ mtg-proxy cut --svg job.svg --reg-inset 5   # any SVG with its page size in mm, 
 mtg-proxy cut --verbose      # also the readings, positions and settings behind each line
 ```
 
-The terminal shows a line naming the job (deck, sheet number, preset, passes), a line per step,
+The terminal shows a line naming the job (paper, sheet number, preset, passes), a line per step,
 warnings marked `!`, and when a sheet stops, what happened, whether anything was cut, what to do,
 and the session log's path. The numbers behind each line (mark positions, sensor levels, blade
 settings, offsets) go to the session log with it; `--verbose` prints them too, dimmed under the
@@ -445,8 +460,8 @@ Settings, AutoBlade only (the Kraft blade can't turn the 3 mm corners):
 | `paper`: plain copier paper, cut through | 10 | 5 | 1 | 1 |
 | `foil`: holographic sticker paper, kiss-cut (see Foils) | 7 | 13 | 2 | 1 |
 
-A run's `run.json` picks the preset when `--preset` isn't given: `foil` for a `--foil` run,
-`laminate` for everything else. Explicit flags override the preset.
+Cut from a script, a run's `run.json` picks the preset when `--preset` isn't given: `foil` for a
+`--foil` run, `laminate` for everything else. Explicit flags override the preset.
 
 A blade dulls, and a dull one wants more force. "Blade settings" in the `mtg-proxy` menu, also in
 the cut menu and in the menu Enter brings up after each sheet, changes a preset's force, speed, depth or passes: type a number
@@ -731,12 +746,13 @@ whether its groove is easy to see.
 Each target is cut once, so the marks stay as printed and no round cuts on an earlier round's
 groove. Until 2026-10-26 the proof cuts went on the marks themselves, at the job's own blade, and
 after three rounds on one deck box sheet the grooves on and around the square kept the firmware's
-area search from finding it. A retry from the menu after a stop goes on with the next target by
+area search from finding it. A retry after a stop goes on with the next target by
 itself; a later run on the same sheet takes `--proof-from N`, N being the targets cut so far, which
 a run that stopped after a proof cut prints. A sheet built before the targets existed is refused
-with `--proof` (its `run.json` says so): rebuild and reprint it, or cut it without. Every run writes
-its own `output/cut/<name>.<date>-<time>.session.jsonl`: each byte sent and received, with
-timestamps, plus the Bluetooth movement events.
+with `--proof` when cut with its `run.json` (it says so): rebuild and reprint it, or cut it without.
+Every run writes its own `output/cut/<name>.<date>-<time>.session.jsonl`, `<name>` the paper's
+preset (`laminate-3x3`) or an `--svg`'s name: each byte sent and received, with timestamps, plus the
+Bluetooth movement events.
 
 Placement: sheet top-left on the mat grid, aligned to the paper edge, not the laminate edge.
 Stick it down with the mat on a table or another hard, flat surface: on a soft one the mat bends

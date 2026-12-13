@@ -204,7 +204,11 @@ def test_cli_cut_takes_geometry_from_sidecar(tmp_path, monkeypatch):
     monkeypatch.setattr(cutting, "run_cut", fake_run_cut)
     r = runner.invoke(app, ["cut", "--run", str(tmp_path), "--passes", "4"])
     assert r.exit_code == 0, r.output
-    assert (captured["label"], captured["passes"]) == ("orah", 4)  # run.json's older fields are ignored
+    assert (captured["run"], captured["paper"], captured["passes"]) == (
+        "orah",
+        "laminate",
+        4,
+    )  # older fields ignored
     assert isinstance(captured["out_dir"], Path)
     assert captured["connection"] == "ble"  # Bluetooth unless asked otherwise
     r = runner.invoke(app, ["cut", "--run", str(tmp_path), "--usb"])

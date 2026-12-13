@@ -184,14 +184,14 @@ def _offer_cut(sidecar: Path) -> None:
 
 # --- cut ----------------------------------------------------------------------
 def cut_sheet(run: Path | None = None) -> None:
-    """The cut menu (cutmenu.ask) with ``run`` as its default sheet, then cli.cut_flow's cut loop."""
-    picked = cutmenu.ask(runs_parent(), "Bluetooth", run)
+    """The cut menu (cutmenu.ask), then cli.cut_flow's cut loop. ``run``, the run just made or
+    printed, puts its paper first; the cut itself goes by the paper alone."""
+    picked = cutmenu.ask("Bluetooth", cutmenu.sheet_preset(run) if run else None)
     if picked is None:
         return
     dry_run, proof, probe = (picked.mode == m for m in ("dry-run", "proof", "probe"))
     cli.cut_flow(
-        run=picked.run,
-        plain=picked.run is None,
+        no_run=True,
         preset=picked.preset,
         dry_run=dry_run,
         proof=proof,
