@@ -413,7 +413,7 @@ def menu(monkeypatch, *answers):
 
     monkeypatch.setattr(cli, "_at_terminal", lambda: True)
     monkeypatch.setattr(cutmenu.questionary, "select", select)
-    monkeypatch.setattr(cutting, "wait_for_next_sheet", lambda o, interrupted: False)  # Enter: menu
+    monkeypatch.setattr(cutting, "wait_for_next_sheet", lambda o, interrupted, **kw: False)  # Enter: menu
     return asked
 
 
@@ -551,9 +551,9 @@ def watch(monkeypatch, *reloads, enter=False):
     exception: raised); Enter is pressed during the countdown when ``enter``."""
     script = iter(reloads)
 
-    def wait(o, interrupted):
+    def wait(o, interrupted, **kw):
         r = next(script)
-        if isinstance(r, Exception):
+        if isinstance(r, BaseException):
             raise r
         return r
 
@@ -593,33 +593,53 @@ def test_from_a_script_one_cut_and_no_reminder_to_lift_a_corner(monkeypatch, tmp
     assert len(jobs) == 1 and "--passes 1" not in output and "through" not in output
 
 
-def failing_then_cutting(monkeypatch, fails: int) -> list[cutting.CutOptions]:
+def failing_then_cutting(monkeypatch, fails: int, error=None) -> list[cutting.CutOptions]:
     seen: list[cutting.CutOptions] = []
 
     def run_cut(o):
         seen.append(o)
         if len(seen) <= fails:
-            raise cutting.CutError("registration marks not found")
+            raise error or cutting.CutError("registration marks not found")
         return 0
 
     monkeypatch.setattr(cutting, "run_cut", run_cut)
     return seen
 
 
-def test_a_failed_job_can_be_retried(monkeypatch, tmp_path):
+def test_a_stop_before_anything_was_cut_starts_again_by_itself_once_the_sheet_is_reloaded(
+    monkeypatch, tmp_path
+):
     monkeypatch.chdir(tmp_path)
-    asked = menu(monkeypatch, "retry", "next", "done")
+    asked = menu(monkeypatch, "done")
+    watch(monkeypatch, True, False)  # the stop: reloaded; after the cut: Enter
     jobs = failing_then_cutting(monkeypatch, fails=1)
     result = CliRunner().invoke(cli.app, ["cut", "--proof"])
     assert result.exit_code == 0, result.output
-    assert "registration marks not found" in result.output
-    assert [m.split(".")[0].rstrip(":") for m, _ in asked] == [
-        "Sheet 1 stopped",
-        "Sheet 1 done",
-        "Sheet 2 done",
-    ]
+    assert "✗ registration marks not found" in result.output
+    assert "Mat loaded: sheet 1 starts again in 1 s" in result.output
+    assert [m for m, _ in asked] == ["Sheet 1 done:"]  # no question before the retry
     assert jobs[0] == jobs[1] and jobs[1].proof  # the retry proofs again: no sheet has passed yet
+
+
+def test_enter_while_a_stopped_sheet_waits_brings_up_try_again_or_done(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "retry", "next", "done")  # menu(): every watch gets Enter
+    jobs = failing_then_cutting(monkeypatch, fails=1)
+    result = CliRunner().invoke(cli.app, ["cut", "--proof"])
+    assert result.exit_code == 0, result.output
+    assert [m for m, _ in asked] == ["Sheet 1 stopped, nothing cut:", "Sheet 1 done:", "Sheet 2 done:"]
+    assert asked[0][1] == ["try again now: same job", "done"]
+    assert jobs[0] == jobs[1] and jobs[1].proof
     assert replace(jobs[2], proof=True, sheet=1) == jobs[0]
+
+
+def test_ctrl_c_while_a_stopped_sheet_waits_brings_up_the_menu_too(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "done")
+    watch(monkeypatch, KeyboardInterrupt())
+    failing_then_cutting(monkeypatch, fails=1)
+    result = CliRunner().invoke(cli.app, ["cut", "--preset", "laminate"])  # a flag: no first menu
+    assert result.exit_code == 1 and [m for m, _ in asked] == ["Sheet 1 stopped, nothing cut:"]
 
 
 def test_done_after_a_failure_exits_with_an_error(monkeypatch, tmp_path):
@@ -635,6 +655,206 @@ def test_from_a_script_a_failure_just_fails(monkeypatch, tmp_path):
     result = CliRunner().invoke(cli.app, ["cut"])
     assert result.exit_code == 1 and len(jobs) == 1
     assert "✗ registration marks not found" in result.output
+
+
+def test_a_job_that_cant_be_cut_stops_without_waiting_or_asking(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch)
+    monkeypatch.setattr(cutting, "wait_for_next_sheet", lambda *a, **k: pytest.fail("watched the mat"))
+    jobs = failing_then_cutting(monkeypatch, 1, cutting.CutError("the marks differ", stage="job"))
+    result = CliRunner().invoke(cli.app, ["cut", "--proof"])
+    assert result.exit_code == 1 and len(jobs) == 1 and asked == []
+
+
+def test_a_stop_part_way_never_starts_again_by_itself_and_offers_the_cards_not_cut_yet(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "left", "done")
+    watch(monkeypatch, True, False)  # the sheet reloaded after the stop; Enter after the recut
+    stop = cutting.CutError("the Cameo stopped part way", stage="cut", left=(5, 6, 7, 8, 9))
+    jobs = failing_then_cutting(monkeypatch, 1, stop)
+    result = CliRunner().invoke(cli.app, ["cut", "--proof"])
+    assert result.exit_code == 0, result.output
+    assert "starts again" not in result.output
+    assert [m for m, _ in asked] == ["Sheet 1 stopped part way:", "Sheet 1 done:"]
+    assert asked[0][1] == [
+        "the cards not cut yet: slots 5-9 (finds the marks again)",
+        "this sheet from the start (finds the marks again)",
+        "this sheet again, only some slots (asks which)",
+        "done",
+    ]
+    assert [(j.sheet, j.slots, j.proof) for j in jobs] == [(1, None, True), (1, (5, 6, 7, 8, 9), False)]
+
+
+def test_after_part_of_a_cut_with_no_card_known_finished_it_offers_the_sheet_from_the_start(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "start", "done")
+    jobs = failing_then_cutting(monkeypatch, 1, cutting.CutError("stopped", stage="cut"))
+    result = CliRunner().invoke(cli.app, ["cut", "--slots", "4-6"])
+    assert result.exit_code == 0, result.output
+    assert asked[0][1][0] == "this sheet from the start (finds the marks again)"
+    assert [(j.slots, j.passes) for j in jobs] == [((4, 5, 6), 3), ((4, 5, 6), 3)]
+
+
+@pytest.mark.parametrize(
+    "finished, want",
+    [
+        ((1, 2, 4), "slots 1, 2, 4 are cut, 3, 5-9 aren't"),
+        ((1,), "slot 1 is cut, 2-9 aren't"),
+        ((), "no card is cut whole yet"),
+        (None, "part of the sheet is cut"),
+    ],
+)
+def test_a_stop_part_way_says_which_cards_are_cut(finished, want):
+    assert cutting.say_cut(finished, tuple(range(1, 10))) == want
+    assert cutting.say_cut((5, 6, 7, 8), (5, 6, 7, 8, 9)) == "slots 5-8 are cut, 9 isn't"
+
+
+def test_a_card_counts_as_cut_once_every_line_of_it_is_done():
+    from mtgproxy.cameo import geometry
+
+    def card(x, y):
+        return geometry.Polyline(((x, y), (x + 60, y), (x + 60, y + 80), (x, y + 80), (x, y)))
+
+    centres = ((40, 50), (110, 50), (40, 140))  # slots 1-3
+    lines = [card(10, 10), card(80, 10), card(80, 10), card(10, 100)]  # slot 2 in two passes
+    assert cutting.slots_cut(lines, 0, centres) == ()
+    assert cutting.slots_cut(lines, 2, centres) == (1,)  # slot 2's second pass isn't done
+    assert cutting.slots_cut(lines, 3, centres) == (1, 2)
+    assert cutting.slots_cut(lines, 4, centres) == (1, 2, 3)
+
+
+# --- the Cameo switched off mid-cut, end to end (tests/fake_cameo.py) -------------------------------
+def scripted_menu(monkeypatch, *answers) -> list[tuple[str, list[str]]]:
+    """Answer the cut's menus in order, the mat watched for real (unlike ``menu``)."""
+    from mtgproxy import cutmenu
+
+    asked, script = [], iter(answers)
+
+    class Question:
+        def unsafe_ask(self):
+            return next(script)
+
+    def select(message, choices):
+        asked.append((message, [c.title for c in choices]))
+        return Question()
+
+    monkeypatch.setattr(cutmenu.questionary, "select", select)
+    monkeypatch.setattr(cli, "_at_terminal", lambda: True)
+    return asked
+
+
+@needs_engine
+@pytest.mark.parametrize("kind", ["ble", "usb"])
+def test_a_cameo_off_before_anything_is_cut_is_waited_for_and_the_job_starts_again_by_itself(
+    kind, monkeypatch, tmp_path
+):
+    """Off during the scan: nothing cut, so once it is on and the sheet is loaded the same job starts
+    again after the countdown, with no question asked."""
+    from fake_cameo import BleakStandIn, Cameo, UsbStandIn
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cutting, "ROOT", tmp_path)
+    cameo = Cameo(off_on=b"TB123")
+    (BleakStandIn if kind == "ble" else UsbStandIn)(cameo).install(monkeypatch)
+    asked = scripted_menu(monkeypatch, "done")
+
+    def enter_within(s):  # switches it on, loads the sheet; Enter once the sheet is cut
+        if not cameo.on:
+            cameo.switch_on()
+        elif not cameo.loaded:
+            cameo.loaded = True
+        return bool(cameo.finished) and cameo.finished[-1:] == cameo.pieces[-1:] and s == 0.5
+
+    monkeypatch.setattr(cli, "_enter_within", enter_within)
+    result = CliRunner().invoke(cli.app, ["cut", "--no-check", *(["--usb"] if kind == "usb" else [])])
+    out = result.output
+    assert result.exit_code == 0, out
+    link = "Bluetooth dropped" if kind == "ble" else "the USB cable came out"
+    assert f"✗ Lost the connection to the Cameo: it went off, or {link}. Nothing was cut." in out
+    assert "Load the sheet: it starts again by itself (Enter: menu)" in out
+    assert "Mat loaded: sheet 1 starts again in 1 s" in out and "Sheet 1 cut" in out
+    assert [m for m, _ in asked] == ["Sheet 1 done:"]
+
+
+@needs_engine
+def test_a_mat_that_comes_out_mid_cut_says_which_cards_are_cut(monkeypatch, tmp_path):
+    from fake_cameo import Cameo, UsbStandIn
+
+    cameo = Cameo(unload_at=4)
+    UsbStandIn(cameo).install(monkeypatch)
+    o = cutting.CutOptions(connection="usb", check=False, register="scan", out_dir=tmp_path)
+    with pytest.raises(cutting.CutError) as e:
+        cutting.run_cut(o)
+    head, then = str(e.value).splitlines()
+    said = re.fullmatch(
+        r"The Cameo stopped in the middle of the cut \(the mat came out\): slots? ([\d, -]+) (?:is|are) cut, "
+        r"([\d, -]+) (?:isn|aren)'t\.",
+        head,
+    )
+    assert said, head
+    assert then == "Load the sheet again, then choose what to cut."
+    assert (e.value.stage, e.value.lost) == ("cut", False)
+    assert e.value.left == cutting.parse_slots(said.group(2))
+
+
+@needs_engine
+@pytest.mark.parametrize("kind", ["ble", "usb"])
+def test_switched_off_mid_cut_the_cut_says_what_is_cut_waits_for_the_cameo_and_cuts_the_rest(
+    kind, monkeypatch, tmp_path
+):
+    """2026-12-13: the Cameo switched off mid-run crashed mtg-proxy with a traceback (bleak's
+    BleakError, libusb's USBErrorNoDevice). Now: a plain stop naming the cards cut, a wait that finds
+    the Cameo again once it is switched on and the sheet loaded, and the cards not cut yet."""
+    from fake_cameo import BleakStandIn, Cameo, UsbStandIn
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cutting, "ROOT", tmp_path)  # the session logs
+    cameo = Cameo(off_at=6)
+    (BleakStandIn if kind == "ble" else UsbStandIn)(cameo).install(monkeypatch)
+    asked = scripted_menu(monkeypatch, "left", "done")
+
+    def enter_within(s):  # the operator: switches it on, then loads the sheet; Enter after the recut
+        if not cameo.on:
+            cameo.switch_on()
+        elif not cameo.loaded:
+            cameo.loaded = True
+        return len(asked) == 1 and cameo.finished[-1:] == cameo.pieces[-1:] and not cameo.off_at
+
+    monkeypatch.setattr(cli, "_enter_within", enter_within)
+    real_cut = cutting.run_cut
+
+    def run_cut(o):  # the second run: the Cameo stays on
+        if o.slots is not None:
+            cameo.off_at = None
+        return real_cut(o)
+
+    monkeypatch.setattr(cutting, "run_cut", run_cut)
+    result = CliRunner().invoke(cli.app, ["cut", "--no-check", *(["--usb"] if kind == "usb" else [])])
+    out = result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit), out  # no traceback
+    said = re.search(
+        r"✗ Lost the connection to the Cameo part way through the cut: slots? ([\d, -]+) (?:is|are) cut, ([\d, -]+) (?:isn|aren)'t\.",
+        out,
+    )
+    assert said, out
+    link = "Bluetooth dropped" if kind == "ble" else "the USB cable came out"
+    assert f"It went off, or {link}: switch it on (off and on, if it stayed on)" in out
+    assert "Waiting for the Cameo: switch it on… (Enter: menu)" in out
+    assert "Load the sheet, then choose what to cut (Enter: menu)" in out
+    finished, left = (cutting.parse_slots(g) for g in said.groups())
+    assert set(finished) | set(left) == set(range(1, 10)) and not set(finished) & set(left)
+    message, titles = asked[0]
+    assert message == "Sheet 1 stopped part way:"
+    assert titles[0] == f"the cards not cut yet: slots {layout.say_slots(left)} (finds the marks again)"
+    assert asked[1][0] == "Sheet 1 done:"
+    assert result.exit_code == 0, out
+    assert "Sheet 1 cut" in out
+    logs = sorted((tmp_path / "output" / "cut").glob("*.session.jsonl"))
+    assert len(logs) == 2  # the stop's and the recut's
+    (error,) = [json.loads(r) for log in logs for r in log.read_text().splitlines() if '"error"' in r]
+    assert error["sent"] and error["finished"] == list(finished)
 
 
 BOX_SVG = (

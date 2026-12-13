@@ -680,7 +680,11 @@ def cut_flow(
     verbose: bool = False,
 ) -> None:
     """Cut a sheet and then watch the mat for the next, as `cut` does once its menu is answered. The
-    defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit."""
+    defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit.
+
+    At a terminal a stop at the machine is recovered from (``_after_stop``): with nothing cut, the
+    same job starts again once the sheet is reloaded; after part of the cut, a menu offers the cards
+    not cut yet. From a script any stop exits 1."""
     tell.verbose = verbose
     info: RunInfo | None = None
     sidecar = None if plain else find_sidecar(run)
@@ -748,11 +752,13 @@ def cut_flow(
             rc = cutting.run_cut(o)
         except cutting.CutError as e:
             tell.failed(str(e), e.detail, e.log)
-            if not _at_terminal():
+            if e.stage == "job" or not _at_terminal():  # a job that can't be cut stops the same way again
                 raise typer.Exit(1) from None
-            if cutmenu.after_error(sheet) == "retry":
-                continue
-            raise typer.Exit(1) from None
+            again = _after_stop(o, sheet, e)
+            if again is None:
+                raise typer.Exit(1) from None
+            o = again
+            continue
         except (engine.EngineMissing, LayoutError, RuntimeError) as e:
             fail(str(e))
         if rc or o.dry_run or o.probe or o.sense or o.diagnose:
@@ -806,13 +812,76 @@ def _await_next_sheet(o: cutting.CutOptions, sheet: int) -> str:
     except cutting.CutError as e:
         tell.line(f"{e}: choose from the menu", warn=True, detail=e.detail)
         return "menu"
+    return "next" if _countdown(f"sheet {sheet + 1} starts") else "menu"
+
+
+def _countdown(what: str) -> bool:
+    """'Mat loaded: <what> in 5 s': True once it ran out, False when Enter held it."""
     for left in range(COUNTDOWN_S, 0, -1):
-        typer.echo(f"\rMat loaded: sheet {sheet + 1} starts in {left} s (Enter: menu) ", nl=False)
+        typer.echo(f"\r\x1b[KMat loaded: {what} in {left} s (Enter: menu) ", nl=False)
         if _enter_within(1.0):
             typer.echo()
-            return "menu"
+            return False
     typer.echo()
-    return "next"
+    return True
+
+
+def _after_stop(o: cutting.CutOptions, sheet: int, e: cutting.CutError) -> cutting.CutOptions | None:
+    """After a stop at the machine: the job to run next on this sheet, or None for done. The mat is
+    watched first, and a Cameo that went off or out of reach is looked for until it answers. With
+    nothing cut, the same job starts again once the sheet is out and back in (a proof's next round
+    on the next target). After part of the cut nothing starts by itself: the menu offers the cards
+    not cut yet, when the cut knows them. Enter or Ctrl-C while it waits brings up the menu."""
+    if _await_mat(o, sheet, e) and e.stage == "machine":
+        return o
+    if e.stage == "machine":
+        return o if cutmenu.after_error(sheet) == "retry" else None
+    # The proof was answered y before anything was cut, and an --svg's folds stay scored.
+    again = replace(o, proof=False, scores=o.scores and not e.scored)
+    pick = cutmenu.after_stop(sheet, e.left, slots=o.svg is None)
+    if pick == "left":
+        return replace(again, slots=e.left)
+    if pick == "start":
+        return again
+    if pick == "slots":
+        picked = cutmenu.ask_slots()
+        return None if picked is None else replace(again, slots=picked)
+    return None
+
+
+def _await_mat(o: cutting.CutOptions, sheet: int, e: cutting.CutError) -> bool:
+    """Watch the mat after a stop, finding the Cameo again when it can't be reached, with a line
+    saying what it waits for. True once the sheet is out and back in (and with nothing cut, the
+    countdown ran out); False on Enter or Ctrl-C."""
+    then = ": it starts again by itself" if e.stage == "machine" else ", then choose what to cut"
+    lines = {
+        "off": "Waiting for the Cameo: switch it on…",
+        "unloaded": f"Load the sheet{then}",
+        "ready": (
+            f"The Cameo stayed on: switch it off and on and load the sheet{then}"
+            if e.lost
+            else f"Unload, put the sheet right and load it again{then}"
+        ),
+    }
+    shown = None
+
+    def seen(state: str) -> None:
+        nonlocal shown
+        text = lines.get(state, f"The Cameo says {state}: wait for it…")
+        if text != shown:
+            typer.echo(f"\r\x1b[K{text} (Enter: menu) ", nl=False)
+            shown = text
+
+    typer.echo()
+    try:
+        if not cutting.wait_for_next_sheet(o, _enter_within, seen=seen, reconnect=True):
+            typer.echo()
+            return False
+        typer.echo()
+        return e.stage != "machine" or _countdown(f"sheet {sheet} starts again")
+    except KeyboardInterrupt:
+        typer.echo()
+        return False
 
 
 def _enter_within(seconds: float) -> bool:

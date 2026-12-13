@@ -48,6 +48,8 @@ class Geometry:
     # The proof targets the engine prints with the marks: centres, page mm (y down), and their side.
     proof_targets: tuple[tuple[float, float], ...] = ()
     proof_target_mm: float = 0.0
+    # Each card's centre, page mm, in slot order (1 to 9, rows from the top): which card a cut path is.
+    slot_centres: tuple[tuple[float, float], ...] = ()
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -202,7 +204,8 @@ def build_cut_svg(out: Path | None, slots: Collection[int] | None = None) -> Geo
         raise LayoutError("DXF contained no card outlines")
     # Slot order: rows from the top, each left to right. The DXF lists the cards column by column;
     # create_pdf.py places the fronts row by row, so slot 5 here is the card the manifest calls p3.5.
-    paths = [d for d, cx, cy in sorted(outlines, key=lambda o: (round(o[2]), round(o[1])))]
+    in_order = sorted(outlines, key=lambda o: (round(o[2]), round(o[1])))
+    paths = [d for d, _, _ in in_order]
     if slots is not None:
         if not slots:
             raise LayoutError("no slots to cut")
@@ -251,4 +254,5 @@ def build_cut_svg(out: Path | None, slots: Collection[int] | None = None) -> Geo
         reg_inset_y_mm=None if inset_y is None else round(inset_y, 3),
         proof_targets=tuple((round(x, 3), round(y, 3)) for x, y in targets),
         proof_target_mm=round(side, 3),
+        slot_centres=tuple((round(cx, 3), round(cy, 3)) for _, cx, cy in in_order),
     )

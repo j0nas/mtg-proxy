@@ -75,12 +75,62 @@ problem. Measure first; then build for what was measured.
 is safe (the process has already loaded it), so the fix that makes the next failure cost seconds
 goes in first, and a run that is going to fail is stopped and restarted on it.
 
+**A boundary that says what it raises has to convert everything below it.** The transports
+promised `TransportError` and every caller relied on it, while bleak and libusb raised their own
+errors through them: a Cameo switched off mid-cut was a traceback (2026-12-13). Convert at the
+boundary, make closing never raise, and test it with the library below standing in and failing.
+
+**"Ready" is not "done".** A state polled right after sending work can describe the moment before
+the work started. The Cameo answers "ready" for up to 0.7 s after a piece of a cut arrives, so a
+wait that takes the first "ready" can send the next piece on top, or go home with the cut still in
+the machine. Wait to see the work start, then stop.
+
 **A message has two readers: the operator at the Cameo and whoever debugs the log.** The operator
 needs what happened, whether anything was cut, and what to do with their hands, in the words on the
 sheet ("the top-right mark"). The debugger needs millimetres, sensor levels and the code's own names
 ("upright leg", "TB63"). One string serving both served the operator badly. Put the plain sentence
 on the terminal and the numbers in the session log beside it (`detail`), and keep both when writing
 a new stop.
+
+## 2026-12-13: the Cameo switched off mid-run crashed the cut
+
+Jonas reported a crash when the Cameo disconnected or was switched off in the middle of a run. No
+traceback was on record. The cut loop (`cli.cut_flow`) catches `CutError`, `EngineMissing`,
+`LayoutError` and `RuntimeError`, and `run_cut` turns `TransportError` into a `CutError`, so the
+question was what the transports raise when the link dies. Reproduced with stand-ins for bleak's
+scanner and client and libusb's context and handle (`tests/fake_cameo.py`), on the code as it was:
+over Bluetooth a write in flight raises bleak's own `BleakError("disconnected")` and every write after
+it `BleakError("Service Discovery has not been performed yet")`; over USB the write raises
+`USBErrorNoDevice`, and the transport's `close()` raised it a second time from `wrap_up`'s `finally`.
+None of them is a `TransportError`, so each went past every handler to a traceback, the wizard
+included. The same happened in the mat watch after a sheet, so switching the Cameo off after the
+last sheet of a batch crashed too, and in the proof's y/r/q wait. A Cameo that went quiet before the
+link noticed did not crash: its status query got no reply, and the cut said "stopped in the middle
+of the cut (it says no reply)" and offered the whole job again over a sheet that was partly cut. The
+proof wait also read its answer on a thread of its own, which a stop would have left reading the
+terminal.
+
+Counting which cards a stop had left cut turned up a second thing. The cut goes out in 1 KB pieces,
+and the driver took the first "ready" after each piece as done. In output/cut, 7 of 2138 pieces sent
+to the machine were answered "ready" 0.3-0.7 s after they arrived, before it started on them, and
+the next piece went out on top. On 2026-12-02 (vadrik-swaps, 10:18) the last two pieces of a sheet
+were, and the driver logged the cut done, sent the head home and closed the link with them still in
+the machine. Whether this has anything to do with the blade catching that day is not known.
+
+The lessons: see the two general lessons above, "A boundary that says what it raises" and "Ready is
+not done".
+
+What changed: the transports raise only `TransportError` and never raise from `close()`; a status
+query with no reply is a lost connection. The proof wait reads stdin on the main thread and polls
+the machine between reads. The cut takes "ready" only after seeing the machine move (or after 1.5 s
+of "ready"), and the session counts the job's lines the machine finished (`session.Progress`). A stop
+now says how far it got: a lost connection with nothing cut says so; part way through, it names
+the slots cut ("slots 1-3, 6 are cut, 4, 5, 7-9 aren't"), counting a card only once the machine has
+been seen working on its last piece and stopping. At a terminal the cut then watches the mat, finding
+the Cameo again by itself ("Waiting for the Cameo: switch it on…"). With nothing cut, the same job
+starts again once the sheet is reloaded, as any stop before cutting now does (marks not found, a
+misread, a lifting sheet); after part of the cut a menu offers the cards not cut yet. Tested with the
+stand-ins over Bluetooth and USB, not yet on the machine.
 
 ## 2026-12-02: the blade caught and the rest of the sheet cut out of place
 

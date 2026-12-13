@@ -489,10 +489,26 @@ them on its first sheet only.
 Enter while it watches brings up the menu instead: "next sheet" cuts a sheet that's already
 loaded, "next sheet, proof cuts first" asks for proof cuts again, "one more pass" rescans the
 marks and cuts this sheet once more, "this sheet again, only some slots" asks which and cuts
-those at full passes (see below), and "done" stops. Ctrl-C stops
-at any point. When a job fails (marks not found, proof stopped, the connection lost), it offers to
-try the same job again. From a script, a failure exits, and `--passes 1` is the extra pass
-(`--passes 1 --no-scores` for a sheet with scored folds).
+those at full passes (see below), and "done" stops. Ctrl-C stops while it watches. From a script, a
+stop exits, and `--passes 1` is the extra pass (`--passes 1 --no-scores` for a sheet with scored
+folds).
+
+A sheet that stops before anything was cut (marks not found or misread, a sheet lifting, the proof
+stopped with `q`, no mat, the Cameo off or out of reach) says why and watches the mat again: put
+the sheet right, unload and load it, and five seconds after the mat is back in the same job starts
+again by itself, a proof on the next target. Enter or Ctrl-C brings up "try again now" or "done"
+instead. When the Cameo went off or out of range, the waiting line says what it waits for
+("Waiting for the Cameo: switch it on…", then "Load the sheet…") and the cut finds the Cameo again
+by itself. A Cameo switched off comes back with the mat out and its carriage rehomed, so the sheet is
+always registered again; one that stayed on with the mat in is asked to be switched off and on.
+
+A sheet that stops part way through the cut (the Cameo switched off or out of reach, the mat out)
+says which cards are cut, "slots 1-3, 6 are cut, 4, 5, 7-9 aren't", and starts nothing by itself.
+A card counts as cut only once the machine has been seen working on the last piece of it and has
+stopped since; a piece still in the machine's buffer counts as not cut. Once the sheet is back in
+(and the Cameo found again), a menu offers the cards not cut yet, this sheet from the start, only
+some slots, or done; each finds the marks again. A job that can't be cut as given (an `--svg` that
+isn't there, marks that differ from the layout's) stops at once.
 
 `--slots` cuts only some of the 3x3's nine cards, for a sheet whose cut went wrong part way, such
 as when the blade caught and the sheet moved. The slots are numbered row by row from the top-left,

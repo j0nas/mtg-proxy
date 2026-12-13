@@ -11,8 +11,13 @@ After every cut at a terminal, however it was started, cut-proxies watches the m
 it and loading the next sheet starts that sheet by itself (cli._await_next_sheet). Enter instead
 brings up ``after_cut``: the same job on a new sheet (without proof cuts once a first sheet
 passed them, unless asked), one more pass on this one, only some slots of this one again (after a
-cut that went wrong part way, the sheet reloaded), the blade settings, or done. ``after_error`` offers a retry
-when a job fails.
+cut that went wrong part way, the sheet reloaded), the blade settings, or done.
+
+After a stop it watches the mat too (cli._after_stop), finding the Cameo again if it went off. A stop
+before anything was cut starts the job again by itself once the sheet is reloaded, and Enter brings
+up ``after_error`` (try again now, or done). A stop part way through the cut never starts again by
+itself: ``after_stop`` offers the cards not cut yet (when the cut knows them), the sheet from the
+start, only some slots, or done.
 """
 
 from __future__ import annotations
@@ -235,11 +240,29 @@ def after_cut(sheet: int, proof: bool = False, slots: bool = True) -> str:
 
 
 def after_error(sheet: int) -> str:
-    """After a failed job (marks not found, proof stopped, connection lost): "retry" or "done"."""
+    """After a stop before anything was cut (marks not found, proof stopped, the Cameo gone), when the
+    operator pressed Enter instead of reloading the sheet: "retry" or "done"."""
     return _select(
-        f"Sheet {sheet} stopped. Once it's sorted:",
-        [Choice("try again: same job", "retry"), Choice("done", "done")],
+        f"Sheet {sheet} stopped, nothing cut:",
+        [Choice("try again now: same job", "retry"), Choice("done", "done")],
     )
+
+
+def after_stop(sheet: int, left: tuple[int, ...] | None, slots: bool = True) -> str:
+    """After a stop part way through the cut: "left" (the cards not cut yet, offered when the cut
+    knows which: ``left``), "start" (this sheet's job again from the start), "slots" (asks which;
+    ``slots`` False leaves it out, for an --svg sheet) or "done". Each finds the marks again."""
+    choices = []
+    if left:
+        many = "s" if len(left) > 1 else ""
+        choices.append(
+            Choice(f"the cards not cut yet: slot{many} {say_slots(left)} (finds the marks again)", "left")
+        )
+    choices.append(Choice("this sheet from the start (finds the marks again)", "start"))
+    if slots:
+        choices.append(Choice("this sheet again, only some slots (asks which)", "slots"))
+    choices.append(Choice("done", "done"))
+    return _select(f"Sheet {sheet} stopped part way:", choices)
 
 
 def _select(message: str, choices: list[Choice]) -> str:

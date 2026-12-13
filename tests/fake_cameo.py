@@ -27,9 +27,18 @@ class Off(Exception):
 
 
 class Cameo:
-    def __init__(self, off_at: int | None = None, late: bool = False, loaded: bool = True):
+    def __init__(
+        self,
+        off_at: int | None = None,
+        late: bool = False,
+        loaded: bool = True,
+        off_on: bytes | None = None,
+        unload_at: int | None = None,
+    ):
         self.on = True
         self.off_at = off_at  # the piece of a cut it goes off at, as it arrives
+        self.off_on = off_on  # a command it goes off at, as it arrives (b"TB123": during the scan)
+        self.unload_at = unload_at  # the piece of a cut during which the mat comes out
         self.late = late
         self.loaded = loaded
         self.pieces: list[bytes] = []  # every piece of a cut that arrived
@@ -49,6 +58,10 @@ class Cameo:
         """What the machine answers to ``data``. Off raises Off."""
         if not self.on:
             raise Off
+        if self.off_on is not None and self.off_on in data:
+            self.off_on = None
+            self.switch_off()
+            raise Off
         if b"D" in data and data[:1] in (b"M", b"D"):  # a piece of a cut
             if self.off_at is not None and len(self.pieces) + 1 >= self.off_at:
                 self.switch_off()
@@ -56,6 +69,9 @@ class Cameo:
             self.pieces.append(data)
             if self.pending is not None or self.running is not None:
                 self.overlaps += 1
+            if self.unload_at is not None and len(self.pieces) >= self.unload_at:
+                self.unload_at, self.loaded = None, False  # out mid-piece: it isn't cut
+                return []
             if self.late:
                 self.pending = data
             else:

@@ -5,6 +5,12 @@ scanned with TB123. The mark frame comes from the same layouts.json that placed 
 PDF, and the blade settings come from a preset (laminate, plain paper or foil), the sheet's by default
 (``preset_for``), each overridable by a plain flag. The operator's saved changes to a preset (a duller
 blade wants more force) live in data/blade.json and apply on top of the built-in ones (``presets``).
+
+A stop is a ``CutError`` that says how far it got (``stage``): before the machine, at the machine with
+nothing cut, or part way through the cut, with the 3x3's slots the machine is known to have finished
+(``slots_cut``, from the session's ``Progress``) and whether the Cameo was lost. ``run_cut`` words the
+stop for the operator (``lost_message``, ``say_cut``), and the cut loop (cli.cut_flow) decides what
+comes next from it.
 """
 
 from __future__ import annotations
@@ -24,12 +30,32 @@ from .paths import BLADE_FILE, CUT_OFFSET_FILE, ROOT
 
 class CutError(Exception):
     """A cut that stopped. The message is the operator's (``tell.failed``: what happened, then what to
-    do); ``detail`` the readings behind it and ``log`` the session log that holds them."""
+    do); ``detail`` the readings behind it and ``log`` the session log that holds them.
 
-    def __init__(self, msg: str, detail: str | None = None, log: Path | None = None):
+    ``stage`` is how far it got: "job" before the machine (the job can't be cut as given, and trying
+    again stops the same way), "machine" at the machine before any of the job's cut went to it, "cut"
+    part way through the cut. ``lost``: the Cameo couldn't be reached, or stopped answering. ``left``:
+    after part of a 3x3's cut, its slots not known to be cut whole, when some are (else None).
+    ``scored``: an --svg's scored lines were cut before it stopped."""
+
+    def __init__(
+        self,
+        msg: str,
+        detail: str | None = None,
+        log: Path | None = None,
+        *,
+        stage: str = "machine",
+        lost: bool = False,
+        left: tuple[int, ...] | None = None,
+        scored: bool = False,
+    ):
         super().__init__(msg)
         self.detail = detail
         self.log = log
+        self.stage = stage
+        self.lost = lost
+        self.left = left
+        self.scored = scored
 
 
 @dataclass(frozen=True)
@@ -315,7 +341,7 @@ def svg_geometry(svg: Path) -> layout.Geometry:
     try:
         w, h = (round(v, 3) for v in geometry.page_mm(svg))
     except ValueError as e:
-        raise CutError(str(e)) from e
+        raise CutError(str(e), stage="job") from e
     return layout.Geometry(
         cards=0,
         page_w_mm=w,
@@ -425,14 +451,19 @@ def check(o: CutOptions) -> None:
     """Refuse options that can't describe a printed sheet: an --svg sheet says where its marks are."""
     if o.svg is not None and o.reg_inset is None:
         raise CutError(
-            f"--svg {o.svg.name} needs --reg-inset: its marks' distance from the paper edges in mm"
+            f"--svg {o.svg.name} needs --reg-inset: its marks' distance from the paper edges in mm",
+            stage="job",
         )
     if o.register not in ("scan", "sensor"):
-        raise CutError(f"--register wants 'scan' or 'sensor', got {o.register!r}")
+        raise CutError(f"--register wants 'scan' or 'sensor', got {o.register!r}", stage="job")
     if o.register == "sensor" and not o.check:
-        raise CutError("--register sensor reads the marks with the sensor, so it can't go with --no-check")
+        raise CutError(
+            "--register sensor reads the marks with the sensor, so it can't go with --no-check", stage="job"
+        )
     if o.slots is not None and o.svg is not None:
-        raise CutError(f"--slots picks cards on the 3x3 sheet; {o.svg.name}'s paths have no slots")
+        raise CutError(
+            f"--slots picks cards on the 3x3 sheet; {o.svg.name}'s paths have no slots", stage="job"
+        )
 
 
 def run_cut(o: CutOptions) -> int:
@@ -449,7 +480,7 @@ def run_cut(o: CutOptions) -> int:
         geom = layout.build_cut_svg(svg, o.slots)
     else:
         if not o.svg.is_file():
-            raise CutError(f"SVG not found: {o.svg}")
+            raise CutError(f"SVG not found: {o.svg}", stage="job")
         svg, name = o.svg, o.svg.stem
         geom = svg_geometry(svg)
     if o.reg_inset is not None:
@@ -457,7 +488,7 @@ def run_cut(o: CutOptions) -> int:
     elif o.printed_marks:
         mismatch = marks_mismatch(o.printed_marks, geom, o.reg_length)
         if mismatch:
-            raise CutError(mismatch)
+            raise CutError(mismatch, stage="job")
 
     # 2. The machine's fixed cut offset, measured with deckbox's calibration sheets (pnpm calib).
     cfg_x, cfg_y = read_cut_offset()
@@ -465,7 +496,7 @@ def run_cut(o: CutOptions) -> int:
 
     targets = sheet_targets(o, geom) if o.proof else ()
     if o.proof and not targets and not (o.probe or o.sense or o.diagnose):
-        raise CutError(no_targets(o, geom))
+        raise CutError(no_targets(o, geom), stage="job")
     frame = frame_of(geom, o.reg_length, o.reg_thickness, o.paper_at, targets)
     try:
         blade = protocol.Blade(o.force, o.speed, o.depth)
@@ -475,7 +506,7 @@ def run_cut(o: CutOptions) -> int:
             score = protocol.Blade(o.score_force, speed, o.score_depth)
         job = driver.plan(svg, frame, blade, o.passes, bias, score, o.pass_by_pass)
     except (ValueError, session.CutError) as e:
-        raise CutError(str(e)) from e
+        raise CutError(str(e), getattr(e, "detail", None), stage="job") from e
     starts, origin = scan_starts(o, frame)
     via = "nothing (dry run)" if o.dry_run else o.connection
     top, left = starts[0]
@@ -501,7 +532,12 @@ def run_cut(o: CutOptions) -> int:
         )
     settings.append(f"scan starts at ({top:g}, {left:g}) mm, {origin}{follows}{more}")
     # One log per run: a batch of sheets used to overwrite it, losing the runs before a bad one.
-    log_path = o.out_dir / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}.session.jsonl"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    log_path = o.out_dir / f"{name}.{stamp}.session.jsonl"
+    for n in range(2, 100):  # two runs in one second: the second gets a name of its own
+        if not log_path.exists():
+            break
+        log_path = o.out_dir / f"{name}.{stamp}-{n}.session.jsonl"
     log = session.SessionLog(log_path, echo=tell.line)
     log("versions", **freshness.versions())  # what cut this sheet, for when a cut goes wrong
     head = headline(o, name, what, bool(job.scores))
@@ -527,6 +563,8 @@ def run_cut(o: CutOptions) -> int:
             detail="the mark check and the sensor's registration need the machine's sensor",
         )
     start_from = o.proof_from
+    progress = session.Progress()  # how far the job's own cut gets, for a stop part way
+    t = None
     try:
         t = driver.open_transport(o.connection, o.ble_name, log, o.dry_run)
         if o.probe:
@@ -563,12 +601,37 @@ def run_cut(o: CutOptions) -> int:
             register="scan" if o.dry_run else o.register,
             proof_blade=proof_blade,
             on_target=cut_target,
+            progress=progress,
         )
     except (session.CutError, TransportError) as e:
+        lost = isinstance(e, TransportError)
+        # The 3x3's slots the job cuts, and those the machine is known to have finished.
+        slots = None if o.svg is not None else (o.slots or tuple(range(1, geom.cards + 1)))
+        finished = None
+        if slots is not None and geom.slot_centres:
+            finished = slots_cut(job.lines, progress.done, geom.slot_centres)
+        msg = str(e)
+        if lost and t is not None:  # connected, then lost: a Cameo that went off, or out of reach
+            msg = lost_message(o.connection, progress.sent, finished, slots)
+        elif isinstance(e, session.Interrupted) and progress.sent:
+            msg = f"{msg.rstrip('.')}: {say_cut(finished, slots)}.\nLoad the sheet again, then choose what to cut."
+        elif isinstance(e, session.Interrupted):  # in the proof cut, before any of the job
+            msg = f"{msg.rstrip('.')}, at the proof cut: nothing else was cut.\nLoad the sheet again."
         note = "" if o.proof_from == start_from else proof_note(o)
-        detail = getattr(e, "detail", None)
-        log("error", msg=str(e), **({"detail": detail} if detail else {}))
-        raise CutError(f"{e}{note}", detail, log_path) from e
+        detail = "; ".join(filter(None, (str(e) if msg != str(e) else None, getattr(e, "detail", None))))
+        log("error", msg=msg, **({"detail": detail} if detail else {}), sent=progress.sent, finished=finished)
+        left = None
+        if progress.sent and finished and slots is not None:
+            left = tuple(n for n in slots if n not in finished)
+        raise CutError(
+            f"{msg}{note}",
+            detail or None,
+            log_path,
+            stage="cut" if progress.sent else "machine",
+            lost=lost,
+            left=left,
+            scored=progress.scored,
+        ) from e
     finally:
         log.close()
     x0, y0, x1, y1 = result.extent
@@ -582,6 +645,53 @@ def run_cut(o: CutOptions) -> int:
     if job.scores:
         tell.line("Its folds are scored: another pass by hand wants --no-scores, or they are scored again")
     return 0
+
+
+def slots_cut(lines: list, done: int, centres: tuple[tuple[float, float], ...]) -> tuple[int, ...]:
+    """The slots whose every line is among the first ``done`` of the job's ``lines`` (the machine
+    finished them, ``session.Progress``): each line is the card whose centre is nearest its own."""
+
+    def slot(line) -> int:
+        x0, y0, x1, y1 = line.bbox()
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        return 1 + min(
+            range(len(centres)), key=lambda i: (centres[i][0] - cx) ** 2 + (centres[i][1] - cy) ** 2
+        )
+
+    of = [slot(line) for line in lines]
+    return tuple(sorted(n for n in set(of) if all(i < done for i, m in enumerate(of) if m == n)))
+
+
+def say_cut(finished: tuple[int, ...] | None, slots: tuple[int, ...] | None) -> str:
+    """What a stop part way through the cut left cut, from the slots known finished: 'slots 1-4 are
+    cut, 5-9 aren't'. ``finished`` None (an --svg sheet's paths have no slots): 'part of the sheet is cut'."""
+    if finished is None or slots is None:
+        return "part of the sheet is cut"
+    if not finished:
+        return "no card is cut whole yet"
+    left = [n for n in slots if n not in finished]
+    cut = f"slot{'s' if len(finished) > 1 else ''} {layout.say_slots(finished)} {'are' if len(finished) > 1 else 'is'} cut"
+    if not left:
+        return "every card is cut"
+    return f"{cut}, {layout.say_slots(left)} {'aren' if len(left) > 1 else 'isn'}'t"
+
+
+def lost_message(
+    connection: str, started: bool, finished: tuple[int, ...] | None, slots: tuple[int, ...] | None
+) -> str:
+    """The stop when the Cameo stops answering once connected: switched off, or the link gone. What
+    was cut, from the cut's own progress, and what to do. After a power-off the mat is out and the
+    carriage rehomes, so the sheet is registered again whatever comes next."""
+    link = "Bluetooth dropped" if connection == "ble" else "the USB cable came out"
+    if not started:
+        return (
+            f"Lost the connection to the Cameo: it went off, or {link}. Nothing was cut.\n"
+            "Switch it on (off and on, if it stayed on) and load the sheet."
+        )
+    return (
+        f"Lost the connection to the Cameo part way through the cut: {say_cut(finished, slots)}.\n"
+        f"It went off, or {link}: switch it on (off and on, if it stayed on) and load the sheet again."
+    )
 
 
 def headline(o: CutOptions, name: str, what: str, scored: bool) -> str:
@@ -619,21 +729,42 @@ def proof_note(o: CutOptions) -> str:
     return f"\nNote: {which} cut, so a rerun on it by hand takes --proof-from {n}."
 
 
-def wait_for_next_sheet(o: CutOptions, interrupted) -> bool:
+def wait_for_next_sheet(
+    o: CutOptions,
+    interrupted: Callable[[float], bool],
+    seen: Callable[[str], None] | None = None,
+    reconnect: bool = False,
+) -> bool:
     """Connect and watch the mat: True once it has been unloaded and loaded again, False when
-    ``interrupted`` (called between polls with the wait in seconds) returns True."""
+    ``interrupted`` (called between polls with the wait in seconds) returns True. ``seen`` hears the
+    mat's state as it changes (driver.wait_for_reload), and "off" while the Cameo can't be reached.
+    With ``reconnect``, a Cameo that can't be reached or goes away is looked for again until it
+    answers (switched off and on, it comes back with the mat out, which counts as the unload);
+    without it, that is a CutError."""
     from .cameo import driver, session
     from .cameo.transport import TransportError
 
     log = session.SessionLog(None)
-    try:
-        t = driver.open_transport(o.connection, o.ble_name, log, o.dry_run)
+    while True:
         try:
-            return driver.wait_for_reload(t, log, interrupted)
+            t = driver.open_transport(o.connection, o.ble_name, log, o.dry_run, quick=reconnect)
+        except TransportError as e:
+            if not reconnect:
+                raise CutError("Can't watch the mat for the next sheet", str(e)) from e
+            if seen:
+                seen("off")
+            if interrupted(1.0):
+                return False
+            continue
+        try:
+            return driver.wait_for_reload(t, log, interrupted, seen=seen)
+        except TransportError as e:
+            if not reconnect:
+                raise CutError("Can't watch the mat for the next sheet", str(e)) from e
+            if seen:
+                seen("off")
         finally:
             t.close()
-    except TransportError as e:
-        raise CutError("Can't watch the mat for the next sheet", str(e)) from e
 
 
 PROOF_HELP = """\

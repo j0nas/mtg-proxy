@@ -1222,7 +1222,7 @@ def wait_for_reload(
 ) -> bool:
     """Poll the status until the mat has gone out ("unloaded") and come back in ("ready"): True.
     ``interrupted(poll_s)`` waits between polls and returns True to give up (False is returned).
-    ``seen`` hears each status as it changes, the first one too. Only the status query is sent, so
+    ``seen`` hears each status as it changes, the first one too, until the reload. Only the status query is sent, so
     nothing moves and nothing needs undoing. A Cameo switched off and on counts: it comes back
     with the mat out.
 
@@ -1233,14 +1233,14 @@ def wait_for_reload(
     last = None
     while True:
         state = s.status()
-        if seen and state != last:
-            seen(state)
-        last = state
         if state == "unloaded":
             gone = True
         elif state == "ready" and gone:
             log("reloaded")
             return True
+        if seen and state != last:
+            seen(state)
+        last = state
         if interrupted(poll_s):
             return False
 
