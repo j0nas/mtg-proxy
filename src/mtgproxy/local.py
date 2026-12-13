@@ -289,21 +289,23 @@ def place_indices(scryfall: ModuleType, positions: list[int]) -> None:
     scryfall.fetch_card = placed
 
 
-def gather(cards: list[tuple[str, Path]], dest: Path) -> int:
-    """``backlog build``: copy the queued local cards' images into ``dest`` under their card's
+def gather(
+    cards: list[tuple[str, Path]],
+    dest: Path,
+    gone: str = "`backlog drop` the card",
+    clash: str = "`backlog drop` one of them",
+) -> int:
+    """``backlog build`` and ``duplex``: copy the local cards' images into ``dest`` under their card's
     slug, so the run reads them with --images like any deck (and a later rebuild finds them).
-    Checks every file before copying any; returns how many images were copied."""
+    Checks every file before copying any; returns how many images were copied. ``gone`` and ``clash``
+    are the way out the error offers for an image that has moved and for one card with two images."""
     chosen: dict[str, Path] = {}
     for name, src in cards:
         if not src.is_file():
-            raise LocalImageError(
-                f"local image missing: {src} ({name}) — restore it or `backlog drop` the card"
-            )
+            raise LocalImageError(f"local image missing: {src} ({name}) — restore it or {gone}")
         key = slug(name)
         if chosen.setdefault(key, src) != src:
-            raise LocalImageError(
-                f"two different local images for {name!r}: {chosen[key]}, {src} — `backlog drop` one of them"
-            )
+            raise LocalImageError(f"two different local images for {name!r}: {chosen[key]}, {src} — {clash}")
     dest.mkdir(parents=True, exist_ok=True)
     for f in dest.iterdir():
         if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES:

@@ -46,6 +46,9 @@ class RunInfo:
     # The cards on the sheets whose image measures blurry (scans.Blurry.as_dict); ``print`` warns again
     # before it sends their sheet. Empty in run.json files from before 2026-12-01.
     blurry: list = field(default_factory=list)
+    # A combined duplex run (mtg-proxy duplex, combine.py): the runs whose duplex sheets it prints
+    # again, each {"run": name, "pdf": its duplex PDF, "cards": how many}. Empty for any other run.
+    drawn_from: list = field(default_factory=list)
 
     def write(self, out_dir: Path) -> Path:
         p = out_dir / SIDECAR_NAME

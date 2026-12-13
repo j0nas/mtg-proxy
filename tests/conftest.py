@@ -41,3 +41,29 @@ def decklist(tmp_path: Path) -> Path:
     p = tmp_path / "mydeck.txt"
     p.write_text("1 Sol Ring (CMM) 464\n1 Lightning Bolt\n")
     return p
+
+
+@pytest.fixture
+def game(tmp_path, monkeypatch):
+    """The engine's game/ dirs in tmp_path, its PDF step a stand-in that records its arguments."""
+    from mtgproxy import build, engine, manifest, trim
+
+    game = tmp_path / "game"
+    for name in ("FRONT", "BACK", "DOUBLE_SIDED", "OUTPUT"):
+        (game / name.lower()).mkdir(parents=True)
+        monkeypatch.setattr(engine, name, game / name.lower())
+    monkeypatch.setattr(manifest, "STATE_FILE", game / ".manifest.json")
+    monkeypatch.setattr(trim, "STATE_FILE", game / ".trimmed.json")
+    monkeypatch.setattr(engine, "clean_images", lambda: [f.unlink() for f in (game / "front").iterdir()])
+    monkeypatch.setattr(build, "duplex_offset_args", lambda: [])
+    calls: list[list[str]] = []
+
+    def create_pdf(args):
+        calls.append(args)
+        out = (
+            args[args.index("--output_path") + 1] if "--output_path" in args else game / "output" / "game.pdf"
+        )
+        Path(out).write_bytes(b"%PDF-1.4\n")
+
+    monkeypatch.setattr(engine, "create_pdf", create_pdf)
+    return calls

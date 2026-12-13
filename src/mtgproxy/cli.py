@@ -19,11 +19,11 @@ from click.exceptions import NoArgsIsHelpError
 from . import (
     __version__,
     build,
+    combine,
     cutmenu,
     cutting,
     engine,
     layout,
-    local,
     manifest,
     notes,
     printing,
@@ -851,9 +851,11 @@ def simulate(
     _say_implicit_run(run, sidecar)
     info = RunInfo.read(sidecar) if sidecar else None
     if pdf is None:
-        if info is None or not info.pdf:
+        # A run of double-faced cards only (mtg-proxy duplex) has its marks on the duplex PDF's fronts.
+        named = info and (info.pdf or info.duplex_pdf)
+        if not named:
             fail("no PDF given and no run.json to name one")
-        pdf = sidecar.parent / info.pdf
+        pdf = sidecar.parent / named
     if not pdf.is_file():
         fail(f"no PDF at {pdf}")
     try:
@@ -1175,32 +1177,8 @@ def build_backlog(
     if dry_run:
         typer.echo(backlog_mod.decklist_text(cards), nl=False)
         return None
-    run_dir = out / run_name
-    images: Path | None = None
-    if own := [(c.name, Path(c.image)) for c in cards if c.image]:
-        # Cards printed from local images: their images go into the run folder, so the run
-        # (and a later rebuild of its manifest) reads them with --images like any deck.
-        images = run_dir / "images"
-        try:
-            local.gather(own, images)
-        except local.LocalImageError as e:
-            fail(str(e))
-    run_dir.mkdir(parents=True, exist_ok=True)
-    deck = run_dir / f"{run_name}.txt"
-    deck.write_text(backlog_mod.decklist_text(cards))
-    trims = {c.name: c.trim for c in cards if c.trim is not None}
-    opts = build.BuildOptions(
-        deck=str(deck),
-        out_parent=out,
-        duplex_dfc=not split_faces,
-        front_only=[c.name for c in cards if c.front],
-        include_basics=True,  # every line here is explicit
-        print_mode=print_,
-        trims=[trim.TrimSpec(n, mm) for n, mm in trims.items()],
-        images=images,
-        real_backs=[c.name for c in cards if c.image and c.dfc],  # alters: the real card behind
-    )
     try:
+        opts = build.entries_options(out, run_name, cards, duplex_dfc=not split_faces, print_mode=print_)
         result = build.run_build(opts)
     except (build.BuildError, DeckError, engine.EngineMissing, RuntimeError) as e:
         fail(str(e))
@@ -1212,6 +1190,102 @@ def build_backlog(
         if keep
         else f"  Queue:    empty ({bl.path.name} removed)"
     )
+    return result
+
+
+# --- duplex: one manual-duplex run from several runs' double-faced cards ------------------------
+@app.command(
+    help=(
+        "Put the double-faced cards of several runs on one duplex sheet: a new run folder duplex-<date>/ "
+        "next to the decks, printed with manual duplex once instead of each run's own <deck>-duplex.pdf, "
+        "and cut like any run. RUNS are run folder names (or paths); --last N takes the N newest runs with "
+        "a duplex sheet. With neither, lists those runs, newest first."
+    )
+)
+def duplex(
+    runs: Annotated[list[str] | None, typer.Argument(help="run folder names or paths")] = None,
+    last: Annotated[
+        int | None, typer.Option("--last", min=1, help="the N newest runs with a duplex sheet")
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "-o",
+            "--out",
+            help="parent dir for the new run folder (default: the folder holding the runs, ~/Desktop/proxies)",
+            file_okay=False,
+        ),
+    ] = None,
+    name: Annotated[
+        str | None, typer.Option("--name", help="run folder name (default duplex-<date>)")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("-n", "--dry-run", help="show which cards would go on it, build nothing")
+    ] = False,
+) -> None:
+    parent = runs_parent()
+    if not runs and last is None:
+        _list_duplex(parent)
+        return
+    try:
+        sources = combine.select(parent, runs or [], last)
+    except combine.CombineError as e:
+        fail(str(e))
+    if out is not None and not out.is_dir():
+        fail(f"--out dir not found: {out}")
+    build_duplex(sources, out or parent, name, dry_run)
+
+
+def _list_duplex(parent: Path) -> None:
+    found = combine.candidates(parent)
+    if not found:
+        typer.echo(f"no run in {parent} has a duplex sheet")
+        return
+    covered = combine.covered(parent)
+    typer.echo(f"runs with a duplex sheet in {parent}, newest first:")
+    for s in found:
+        typer.echo(f"  {combine.describe(s, covered)}")
+    typer.echo(
+        "mtg-proxy duplex --last N (or the run names) puts their double-faced cards on one duplex sheet"
+    )
+
+
+def build_duplex(
+    sources: list[combine.Source], out: Path, name: str | None = None, dry_run: bool = False
+) -> build.BuildResult | None:
+    """What `duplex` does (and the wizard): build the duplex sheets of ``sources`` as one run folder in
+    ``out``, and say which duplex PDFs it covers. None for a dry run."""
+    out = out.resolve()
+    cards = [c for s in sources for c in s.entries()]
+    run_name = name or _fresh_name(out, f"duplex-{date.today().isoformat()}")
+    typer.echo(f"{len(cards)} double-faced card(s) of {len(sources)} runs → {out / run_name}/")
+    if dry_run:
+        for s in sources:
+            typer.echo(f"  {s.name} ({s.pdf.name}):")
+            for c in s.entries():
+                flags = (f"trim {c.trim:g}" if c.trim is not None else "", "alter" if c.image else "")
+                typer.echo(f"    {c.ref:<6} {c.card}" + "".join(f"  [{f}]" for f in flags if f))
+        return None
+    picked, notes = combine.options(sources)
+    for note in notes:
+        typer.echo(f"warning: {note}", err=True)
+    try:
+        opts = build.entries_options(
+            out,
+            run_name,
+            cards,
+            ("leave its run out", "leave one of those runs out"),
+            drawn_from=[s.record() for s in sources],
+            **picked,
+        )
+        result = build.run_build(opts)
+    except (build.BuildError, DeckError, engine.EngineMissing, RuntimeError) as e:
+        fail(str(e))
+    build.print_summary(result, opts)
+    typer.echo(f"  Replaces: these {len(sources)} duplex PDFs; print this run's instead of them:")
+    for s in sources:
+        n = len(s.sheet.cards)
+        typer.echo(f"            {s.pdf.parent.name}/{s.pdf.name} ({n} card{'s' * (n != 1)})")
     return result
 
 

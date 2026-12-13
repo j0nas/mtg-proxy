@@ -18,7 +18,7 @@ from pathlib import Path
 from types import ModuleType
 
 from . import engine, fill, freshness, layout, local, manifest, notes, printing, printings, scans, trim
-from .backlog import Backlog, Entry
+from .backlog import Backlog, Entry, decklist_text
 from .cache import ImageCache
 from .decks import FetchedDeck, are_double_sided, fetch_deck, is_deck_url, normalize_boards, say_boards
 from .paths import DUPLEX_OFFSET_FILE, NOTES_NAME, SCM, cache_dir, out_root
@@ -63,6 +63,7 @@ class BuildOptions:
     real_backs: list[str] = field(default_factory=list)  # --real-back: local cards with the real card behind
     foil: bool = False  # --foil: for holographic sticker paper (the holo queue, the foil cut preset)
     fill: str | None = None  # --fill: deck URL or decklist whose cards fill each PDF's last page (fill.py)
+    drawn_from: list[dict] = field(default_factory=list)  # duplex: the runs it combines (combine.py)
 
     @property
     def paper(self) -> str:
@@ -688,6 +689,7 @@ def run_build(opts: BuildOptions) -> BuildResult:
                 duplex_dfc=opts.duplex_dfc,
                 dfc_count=pdfs.dfc_count,
                 foil=opts.foil,
+                drawn_from=[f"{d['run']} ({d['pdf']})" for d in opts.drawn_from],
             )
         )
     )
@@ -711,6 +713,7 @@ def run_build(opts: BuildOptions) -> BuildResult:
         marks=layout.printed_marks(),
         paper=opts.paper,
         blurry=[b.as_dict() for b in blurry],
+        drawn_from=list(opts.drawn_from),
     ).write(out)
 
     result = BuildResult(
@@ -736,6 +739,38 @@ def run_build(opts: BuildOptions) -> BuildResult:
                 f"NOTE: {pdfs.duplex_pdf.name} not sent — print it by hand with manual duplex (long-edge flip)."
             )
     return result
+
+
+def entries_options(
+    out: Path, run_name: str, cards: list[Entry], images_gone: tuple[str, str] | None = None, **kw
+) -> BuildOptions:
+    """Ready the run folder ``out/run_name`` for backlog entries, as `backlog build` and `duplex` build
+    them, and return its build options (``kw`` adds to them): the cards' decklist in the folder, each
+    card's trim, and the local images they were printed from copied into its images/, so the run (and
+    a later rebuild of its manifest) reads them with --images like any deck; an alter gets its real
+    card behind it again. ``images_gone`` is local.gather's way out of a moved image and of two."""
+    run_dir = out / run_name
+    images: Path | None = None
+    if own := [(c.name, Path(c.image)) for c in cards if c.image]:
+        images = run_dir / "images"
+        try:
+            local.gather(own, images, *(images_gone or ()))
+        except local.LocalImageError as e:
+            raise BuildError(str(e)) from e
+    run_dir.mkdir(parents=True, exist_ok=True)
+    deck = run_dir / f"{run_name}.txt"
+    deck.write_text(decklist_text(cards))
+    trims = {c.name: c.trim for c in cards if c.trim is not None}
+    return BuildOptions(
+        deck=str(deck),
+        out_parent=out,
+        front_only=[c.name for c in cards if c.front],
+        include_basics=True,  # every line here is explicit
+        trims=[trim.TrimSpec(n, mm) for n, mm in trims.items()],
+        images=images,
+        real_backs=[c.name for c in cards if c.image and c.dfc],  # alters: the real card behind
+        **kw,
+    )
 
 
 def _trim_for(c: manifest.SlotCard, trims: dict[str, float]) -> float | None:

@@ -13,7 +13,8 @@ cards cost and why the stack looks like this is written up at
 Run `mtg-proxy` bare at a terminal and it walks through the whole flow: make sheets from a deck URL
 or decklist, print them on the PC, cut them on the Cameo. Each step hands the run to the next (after
 a build it asks about printing, after a print about cutting), and the menu also requeues miscuts,
-builds the backlog sheet and shows cut notes. Ctrl-C leaves. The subcommands below do the same
+builds the backlog sheet, puts several runs' double-faced cards on one duplex sheet and shows cut
+notes. Ctrl-C leaves. The subcommands below do the same
 jobs one at a time, for scripts and power use; piped, a bare `mtg-proxy` prints the help.
 
 ```
@@ -21,6 +22,7 @@ mtg-proxy make      decklist -> ~/Desktop/proxies/<deck>/{<deck>.pdf, <deck>-dup
 mtg-proxy cut       cut a printed sheet on the Cameo; reads run.json from the deck folder
 mtg-proxy redo      queue miscuts / a skipped page of a run for reprinting (BACKLOG.txt)
 mtg-proxy backlog   show the queue, `backlog build` prints it as one sheet, `backlog drop` edits it
+mtg-proxy duplex    the double-faced cards of several runs as one run with one duplex sheet
 mtg-proxy offset    store the printer's duplex offset once
 mtg-proxy notes     show the newest CUT-NOTES.md in ~/Desktop/proxies
 mtg-proxy cache     Scryfall image cache stats / --clear (~/.cache/mtg-proxy)
@@ -137,7 +139,8 @@ API. Its lines carry names only, since edh.land has no printing picker, so each 
 art a list without printings gets: Scryfall's default printing, or fancy art with `--fancy-art` (below).
 
 Double-faced cards go to a separate `<deck>-duplex.pdf` with their real backs. Print it with
-manual duplex and cut it like any other sheet.
+manual duplex and cut it like any other sheet, or put several runs' double-faced cards on one
+duplex sheet with `mtg-proxy duplex` (below).
 
 `--fill` (the wizard's "fill the last page" box) puts cards of another deck on the empty slots of
 each PDF's last page: its single-sided cards on the main PDF, its double-faced ones on the duplex
@@ -336,6 +339,37 @@ image has moved since, the build stops and names it.
 
 The dotfiles' `mtg-proxy` function finds the clone (`$MTG_PROXY_DIR`, then
 `~/Desktop/projects/code/mtg-proxy`) and runs it from any shell.
+
+### One duplex sheet from several runs
+
+Every run with double-faced cards has its own `<deck>-duplex.pdf`, a manual-duplex job of its own,
+and its last page often holds one or two cards. `mtg-proxy duplex` puts the double-faced cards of
+several runs on one duplex sheet: a new run folder `duplex-<date>/` next to the decks, built the way
+`backlog build` builds the queue, so `print`, `cut` and `redo` take it like any run. In the wizard
+it is "Put several runs' double-faced cards on one duplex sheet": tick the runs (the 15 newest with
+a duplex sheet, newest first) and it offers print and cut as after a build.
+
+```sh
+mtg-proxy duplex                          # the runs with a duplex sheet, newest first
+mtg-proxy duplex --last 3                 # the three newest runs' double-faced cards on one sheet
+mtg-proxy duplex thomil bun-ball          # or name the runs
+mtg-proxy duplex --last 3 -n              # which cards would go on it
+mtg-proxy duplex --last 3 --name dfcs -o elsewhere/   # the folder's name, and where it goes
+```
+
+Each card keeps what its run printed it with: the printing its manifest recorded, so a fancy-art or
+alternate-name pick stays; its `--trim`; and for an alter (`--real-back`) its image, copied into
+the new run's `images/`, with the real card behind it. Extra fetch arguments (`-- --prefer_lang
+ja`) carry over when every run used the same ones. The cards go on the sheet run by run, oldest
+first, so the runs' partial last pages fill each other's, and the image cache makes the refetch
+quick. The test sheet, runs whose duplex PDF is gone and earlier combined runs are never offered,
+and it takes two runs or more.
+
+The command ends with the duplex PDFs the new run replaces: print it instead of them. Its `run.json`
+names those runs (`drawn_from`) and its CUT-NOTES.md says the same. The listing marks a run whose
+cards a combined run already holds ("already in duplex-2026-12-13"), and the wizard's print step
+says so before it prints that run's duplex PDF. Runs don't record whether they were printed, so
+choosing the runs still to print is up to you; `--last N` goes by build date.
 
 ## Cut offset
 

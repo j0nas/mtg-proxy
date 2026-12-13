@@ -356,6 +356,93 @@ def test_an_empty_backlog_returns_to_the_menu(monkeypatch, proxies_root, capsys)
     assert asked.messages().count("mtg-proxy:") == 2
 
 
+# --- duplex: several runs' double-faced cards on one sheet ------------------------------------
+@pytest.fixture
+def duplex_runs(proxies_root):
+    """Three runs with a duplex sheet, c the newest; a is in an earlier combined run already."""
+    from test_combine import _dfc
+    from test_combine import make_run as make_dfc_run
+
+    made = {n: make_dfc_run(proxies_root, n, [_dfc(f"Card {n}")], when=i) for i, n in enumerate("abc", 1)}
+    make_dfc_run(
+        proxies_root, "duplex-old", [_dfc("Card a")], when=0, drawn_from=[{"run": "a", "pdf": "a-duplex.pdf"}]
+    )
+    return made
+
+
+@pytest.fixture
+def combined(monkeypatch, proxies_root):
+    """cli.build_duplex stands in: records the runs it was given, writes a run of one duplex PDF."""
+    seen = []
+
+    def build_duplex(sources, out):
+        seen.append(([s.name for s in sources], out))
+        folder = proxies_root / "duplex-new"
+        folder.mkdir()
+        _pdf(folder / "duplex-new-duplex.pdf")
+        info = RunInfo("duplex-new", 2, "2026-12-13", proof_targets=True, duplex_pdf="duplex-new-duplex.pdf")
+        info.drawn_from = [{"run": n, "pdf": f"{n}-duplex.pdf", "cards": 1} for n in seen[-1][0]]
+        sidecar = info.write(folder)
+        return build.BuildResult("duplex-new", folder, None, sidecar.parent / info.duplex_pdf, 2, 2)
+
+    monkeypatch.setattr(cli, "build_duplex", build_duplex)
+    return seen
+
+
+def test_the_duplex_step_puts_the_ticked_runs_together_and_flows_into_print_and_cut(
+    monkeypatch, duplex_runs, combined, printed, cuts, proxies_root, capsys
+):
+    asked = script(
+        monkeypatch,
+        "duplex", [str(duplex_runs["c"]), str(duplex_runs["a"])],
+        True, True,  # print now? the queue
+        True, "default",  # cut now? the cut menu
+        "quit",
+    )  # fmt: skip
+    start()
+    _, message, titles = next(q for q in asked if q[0] == "checkbox")
+    assert message == "Whose double-faced cards? Space ticks, Enter builds:"
+    assert titles == [
+        "c: 1 double-faced card, built 2026-12-01",
+        "b: 1 double-faced card, built 2026-12-01",
+        "a: 1 double-faced card, built 2026-12-01 (already in duplex-old)",
+    ]
+    assert combined == [(["a", "c"], proxies_root)]  # oldest first
+    assert "Which PDF?" not in asked.messages()  # a run of double-faced cards only
+    assert printed == [("duplex-new-duplex.pdf", "glossy")]
+    assert "manual duplex, long-edge flip" in capsys.readouterr().out
+    assert cuts[0]["run"] == proxies_root / "duplex-new" / "run.json"
+
+
+def test_the_duplex_step_wants_two_runs(monkeypatch, duplex_runs, combined, capsys):
+    script(monkeypatch, "duplex", [str(duplex_runs["c"])], "quit")
+    start()
+    assert combined == [] and "tick two runs or more" in capsys.readouterr().out
+
+
+def test_the_duplex_step_with_fewer_than_two_runs_says_so(monkeypatch, proxies_root, combined, capsys):
+    from test_combine import _dfc
+    from test_combine import make_run as make_dfc_run
+
+    make_dfc_run(proxies_root, "only", [_dfc("Card")])
+    asked = script(monkeypatch, "duplex", "quit")
+    start()
+    assert combined == [] and "checkbox" not in [k for k, _, _ in asked]
+    assert "1 run(s) in" in capsys.readouterr().out
+
+
+def test_printing_a_duplex_pdf_a_combined_run_holds_says_so(monkeypatch, duplex_runs, printed, capsys):
+    """The runs here have only their duplex PDF on disk, so the print step asks no "Which PDF?"."""
+    script(monkeypatch, "print", str(duplex_runs["a"]), False, False, "quit")
+    start()
+    assert "duplex-old holds these double-faced cards too, with other runs'" in capsys.readouterr().out
+    script(monkeypatch, "print", str(duplex_runs["b"]), False, False, "quit")
+    start()
+    out = capsys.readouterr().out
+    assert "manual duplex" in out and "holds these double-faced cards too" not in out
+    assert printed == []
+
+
 def test_notes_shows_the_picked_runs(monkeypatch, proxies_root):
     sidecar = make_run(proxies_root, "mydeck")
     seen = []
@@ -378,6 +465,7 @@ CANCEL_POINTS = {
     "redo run": ["redo", CANCEL],
     "redo refs": ["redo", "{new}", CANCEL],
     "backlog options": ["backlog", CANCEL],
+    "duplex runs": ["duplex", CANCEL],
     "notes run": ["notes", CANCEL],
 }
 
@@ -387,6 +475,13 @@ def test_cancelling_leaves_cleanly_and_does_nothing_more(
     where, monkeypatch, built, printed, cuts, proxies_root
 ):
     new = make_run(proxies_root, "existing")
+    from test_combine import _dfc
+    from test_combine import make_run as make_dfc_run
+
+    for n in ("x", "y"):  # the duplex step asks only when two runs have a duplex sheet
+        make_dfc_run(proxies_root, n, [_dfc("Card")])
+    os.utime(new, None)  # still the newest run, which "{new}" stands for
+    monkeypatch.setattr(cli, "build_duplex", lambda *a: pytest.fail("built"))
     answers = [str(new) if a == "{new}" else a for a in CANCEL_POINTS[where]]
     monkeypatch.setattr(cli, "_show_backlog", lambda out: None)
     monkeypatch.setattr(cli, "build_backlog", lambda *a, **k: pytest.fail("built"))

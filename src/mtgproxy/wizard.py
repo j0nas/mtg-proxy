@@ -16,7 +16,7 @@ import typer
 from pypdf import PdfReader
 from questionary import Choice
 
-from . import build, cli, cutmenu, printing, scans
+from . import build, cli, combine, cutmenu, printing, scans
 from .paths import SIDECAR_NAME
 from .sidecar import RunInfo, runs_parent
 
@@ -44,6 +44,7 @@ def run() -> None:
         "cut": ("Cut a sheet", cut_sheet),
         "redo": ("Requeue miscut cards", redo),
         "backlog": ("Make the backlog sheet", backlog_sheet),
+        "duplex": ("Put several runs' double-faced cards on one duplex sheet", duplex_sheet),
         "notes": ("Show cut notes", notes),
     }
     menu = [Choice(title, key) for key, (title, _) in actions.items()] + [Choice("Quit", "quit")]
@@ -147,6 +148,10 @@ def print_sheet(run: Path | None = None) -> None:
     queue = printing.QUEUES[paper]
     if pdf.name == info.duplex_pdf:
         typer.echo("This is the duplex sheet: print it with manual duplex, long-edge flip.")
+        if by := combine.covered(sidecar.parent.parent).get(info.name):
+            typer.echo(
+                f"{by} holds these double-faced cards too, with other runs': print only one of the two."
+            )
     if blurry := scans.for_pdf(pdf):
         scans.shout(scans.warning(blurry))
     pages = len(PdfReader(pdf).pages)
@@ -210,6 +215,37 @@ def backlog_sheet() -> None:
         )
     )
     result = cli.build_backlog(out, full_only="full_only" in picked)
+    if result is not None:
+        _after_build(result)
+
+
+DUPLEX_CHOICES = 15  # the newest runs with a duplex sheet the step offers
+
+
+def duplex_sheet() -> None:
+    """The double-faced cards of the runs ticked, as one run with one duplex sheet (cli.build_duplex)."""
+    where = runs_parent()
+    found = combine.candidates(where)
+    if len(found) < 2:
+        typer.echo(f"{len(found) or 'no'} run(s) in {where} with a duplex sheet: nothing to put together")
+        return
+    covered = combine.covered(where)
+    newest = f" (the {DUPLEX_CHOICES} newest)" if len(found) > DUPLEX_CHOICES else ""
+    picked = _ask(
+        questionary.checkbox(
+            f"Whose double-faced cards{newest}? Space ticks, Enter builds:",
+            choices=[Choice(combine.describe(s, covered), str(s.sidecar)) for s in found[:DUPLEX_CHOICES]],
+        )
+    )
+    if len(picked) < 2:
+        typer.echo("tick two runs or more: one run's duplex PDF is a sheet of its own already")
+        return
+    try:
+        sources = combine.select(where, picked, None)
+    except combine.CombineError as e:
+        typer.echo(f"error: {e}", err=True)
+        return
+    result = cli.build_duplex(sources, where)
     if result is not None:
         _after_build(result)
 

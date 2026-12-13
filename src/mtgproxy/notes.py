@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -21,6 +21,8 @@ class NotesContext:
     dfc_count: int
     today: str = ""
     foil: bool = False  # holographic sticker paper (make --foil): no laminate, a kiss cut, then a common
+    # A combined duplex run (mtg-proxy duplex): the runs and duplex PDFs whose cards it prints again.
+    drawn_from: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.today = self.today or date.today().isoformat()
@@ -87,9 +89,17 @@ def render(c: NotesContext) -> str:
         )
     step2 = "Fronts only — print single-sided."
     if c.dfc_count > 0 and c.duplex_dfc:
-        step2 += (
-            f"\n   - **{c.name}-duplex.pdf** holds the {c.dfc_count} double-sided card image(s): print that file "
+        duplex = (
+            f"**{c.name}-duplex.pdf** holds the {c.dfc_count} double-sided card image(s): print that file "
             "with manual duplex\n     (**long-edge flip**), then laminate and cut it like any other sheet."
+        )
+        # A run of double-faced cards only (a combined duplex run) has no fronts-only PDF.
+        step2 = duplex.replace("\n     ", "\n   ") if c.cards == c.dfc_count else f"{step2}\n   - {duplex}"
+    if c.drawn_from:
+        step2 += (
+            "\n   This run reprints the double-faced cards of "
+            + ", ".join(c.drawn_from)
+            + ": don't print their own duplex PDFs as well."
         )
     elif c.dfc_count > 0:
         step2 += (
