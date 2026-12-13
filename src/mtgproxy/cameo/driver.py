@@ -8,9 +8,7 @@ known distance; a reply that moves with the sheet is a readback we can check aga
 
 from __future__ import annotations
 
-import contextlib
 import math
-import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -19,8 +17,18 @@ from pathlib import Path
 
 from . import geometry, proof, protocol, sensing, survey
 from .reading import DebugSensor
-from .session import CutError, Frame, Job, Session, SessionLog, check_bounds, far_corner, low_corner
-from .transport import BleTransport, RecordingTransport, Transport, UsbTransport
+from .session import (
+    CutError,
+    Frame,
+    Job,
+    Progress,
+    Session,
+    SessionLog,
+    check_bounds,
+    far_corner,
+    low_corner,
+)
+from .transport import BleTransport, RecordingTransport, Transport, TransportError, UsbTransport
 
 FIRMWARE = b"CAMEO 5 ALPHA V1.04    \x03"
 DRY_ANSWERS = {
@@ -133,11 +141,20 @@ def lying(turn: float) -> str:
     return "the sheet lies square" if abs(turn) < 0.05 else f"the sheet is turned {abs(turn):.1f}°"
 
 
-def open_transport(connection: str, ble_name: str, log: SessionLog, dry_run: bool) -> Transport:
+QUICK_SCAN_S = 4.0  # s a Bluetooth search lasts while a wait looks for the Cameo again and again
+
+
+def open_transport(
+    connection: str, ble_name: str, log: SessionLog, dry_run: bool, quick: bool = False
+) -> Transport:
+    """The link to the Cameo; ``quick`` searches Bluetooth for QUICK_SCAN_S, not 20 s, for a wait that
+    tries again until it answers (cutting.wait_for_next_sheet)."""
     if dry_run:
         return RecordingTransport(log, DRY_ANSWERS)
     if connection == "usb":
         return UsbTransport(log)
+    if quick:
+        return BleTransport.connect(ble_name, log, timeout=QUICK_SCAN_S)
     return BleTransport.connect(ble_name, log)
 
 
@@ -148,9 +165,10 @@ class Result:
     extent: tuple[float, float, float, float]
 
 
-# The operator's answer to a round of proof cuts: (round, rescan offered) → "y" cut, "r" rescan,
-# anything else stops.
-Confirm = Callable[[int, bool], str]
+# The operator's answer to a round of proof cuts: (round, rescan offered, tick) → "y" cut, "r" rescan,
+# anything else stops. While it waits for the answer it calls tick() about once a second, which reads
+# the machine's status (``ask``) and raises a TransportError when the Cameo is gone.
+Confirm = Callable[[int, bool, Callable[[], None]], str]
 
 
 def cut(
@@ -163,6 +181,7 @@ def cut(
     proof_blade: protocol.Blade = proof.BLADE,
     on_target: Callable[[proof.Target], None] | None = None,
     register: str = "scan",
+    progress: Progress | None = None,
 ) -> Result:
     """The whole job. Once anything moved the machine, it always ends back at the origin.
 
@@ -178,8 +197,9 @@ def cut(
     (``prove``), and nothing else is cut until the operator says so; ``on_target`` hears of each
     target as it is cut. With ``register="sensor"`` (and ``check``) no scan is sent: the sensor's own
     readings of every mark are fitted and checked (``sensor_registered``) and the cut goes through that
-    fit, in the mat's own frame. A rescan returns to the origin and repeats a fresh run's start."""
-    s = Session(t, log)
+    fit, in the mat's own frame. A rescan returns to the origin and repeats a fresh run's start.
+    ``progress`` follows how far the job's own cut gets (``session.Progress``), for a stop part way."""
+    s = Session(t, log) if progress is None else Session(t, log, progress=progress)
     try:
         if check:
             job = replace(job, frame=replace(job.frame, run_up=run_ups(job.frame, job.shapes or job.lines)))
@@ -1081,26 +1101,25 @@ def prove(
     raise CutError("Stopped at the proof cut: nothing else was cut.")
 
 
-def ask(s: Session, confirm: Confirm, attempt: int, rescan: bool, poll_s: float = 1.0) -> tuple[str, bool]:
-    """The operator's answer, and whether the mat went out meanwhile. A status poll every ``poll_s``
-    s keeps the machine hearing from us while they look and catches an unload (status "unloaded")
-    even when the mat is back in by the time they answer; the status is read once more after the
-    answer. No answer (stdin closed) means stop."""
-    answer: list[str] = []
+def ask(s: Session, confirm: Confirm, attempt: int, rescan: bool) -> tuple[str, bool]:
+    """The operator's answer, and whether the mat went out meanwhile. The status poll ``confirm``
+    calls while it waits (tick) keeps the machine hearing from us while they look and catches an
+    unload (status "unloaded") even when the mat is back in by the time they answer; the status is
+    read once more after the answer. No answer (stdin closed) means stop. A Cameo that goes off while
+    they look raises the TransportError from the poll; the wait ran on this thread, so nothing is left
+    reading the terminal (until 2026-12-13 a thread did, and kept reading it after the run stopped)."""
     went_out = False
 
-    def wait() -> None:
-        with contextlib.suppress(Exception):  # EOF on stdin, a closed terminal: treated as q
-            answer.append(confirm(attempt, rescan))
+    def tick() -> None:
+        nonlocal went_out
+        went_out |= s.status() == "unloaded"
 
-    th = threading.Thread(target=wait, name="proof-answer", daemon=True)
-    th.start()
-    while th.is_alive():
-        th.join(poll_s)
-        if th.is_alive():
-            went_out |= s.status() == "unloaded"
-    went_out |= s.status() == "unloaded"
-    return (answer[0] if answer else "q"), went_out
+    try:
+        answer = confirm(attempt, rescan, tick)
+    except EOFError:  # stdin closed: treated as q
+        answer = "q"
+    tick()
+    return answer, went_out
 
 
 def probe(frame: Frame, t: Transport, log: SessionLog, starts: list[tuple[float, float]]) -> dict:
@@ -1195,18 +1214,28 @@ def diagnose(frame: Frame, t: Transport, log: SessionLog) -> tuple[list[sensing.
 
 
 def wait_for_reload(
-    t: Transport, log: SessionLog, interrupted: Callable[[float], bool], poll_s: float = 0.5
+    t: Transport,
+    log: SessionLog,
+    interrupted: Callable[[float], bool],
+    poll_s: float = 0.5,
+    seen: Callable[[str], None] | None = None,
 ) -> bool:
     """Poll the status until the mat has gone out ("unloaded") and come back in ("ready"): True.
     ``interrupted(poll_s)`` waits between polls and returns True to give up (False is returned).
-    Only the status query is sent, so nothing moves and nothing needs undoing.
+    ``seen`` hears each status as it changes, the first one too. Only the status query is sent, so
+    nothing moves and nothing needs undoing. A Cameo switched off and on counts: it comes back
+    with the mat out.
 
     On the machine (2026-10-20) a reload reads unloaded → CONTROL "0" → ready, with no "moving"
     in between at this poll rate."""
     s = Session(t, log)
     gone = False
+    last = None
     while True:
         state = s.status()
+        if seen and state != last:
+            seen(state)
+        last = state
         if state == "unloaded":
             gone = True
         elif state == "ready" and gone:
@@ -1218,7 +1247,8 @@ def wait_for_reload(
 
 def wrap_up(s: Session, t: Transport, log: SessionLog) -> None:
     """Back to the origin if anything moved, then disconnect. A failure here is reported but
-    never replaces the error that got us here."""
+    never replaces the error that got us here. A link that is gone is only logged: the stop that
+    lost it says what to do (cutting.run_cut)."""
     try:
         if s.touched:
             s.finish()
@@ -1227,7 +1257,9 @@ def wrap_up(s: Session, t: Transport, log: SessionLog) -> None:
                     "The Cameo is paused with the job's last commands in it: switch it off and on to drop "
                     "them (pressing pause carries them out, then goes home)"
                 )
-    except Exception as e:  # the link may already be gone
+    except TransportError as e:
+        log.note(f"couldn't send the Cameo home, the link is gone: {e}")
+    except Exception as e:
         log.warn("Couldn't send the Cameo home: switch it off and on before the next job", str(e))
     finally:
         t.close()

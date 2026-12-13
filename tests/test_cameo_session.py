@@ -550,7 +550,12 @@ def test_a_machine_that_loses_its_place_on_the_proof_cut_never_cuts_the_job():
     targeted = replace(job(), frame=replace(FRAME, targets=proof.targets([(100, 80), (120, 80)])))
     with pytest.raises(session.CutError, match="lost its place cutting the proof square") as e:
         driver.cut(
-            targeted, t, log(), [driver.default_start(FRAME)], lambda *a: asked.append(a) or "y", check=True
+            targeted,
+            t,
+            log(),
+            [driver.default_start(FRAME)],
+            lambda *a: asked.append(a[:2]) or "y",
+            check=True,
         )
     assert "after the proof cut the marks no longer read" in e.value.detail
     assert not asked  # stopped before anyone was asked
@@ -723,7 +728,7 @@ def test_a_proofed_scored_job_proves_then_scores_then_cuts_reading_the_marks_aft
     targeted = replace(scored_job(), frame=replace(FRAME, targets=proof.targets([(100, 80), (120, 80)])))
     t, asked = checked([*PLACED, *FLAT, *MARKS_OK, INK]), []
     driver.cut(
-        targeted, t, log(), [driver.default_start(FRAME)], lambda *a: asked.append(a) or "y", check=True
+        targeted, t, log(), [driver.default_start(FRAME)], lambda *a: asked.append(a[:2]) or "y", check=True
     )
     first = {
         session.cut_commands(replace(targeted, lines=ls))[0]: name

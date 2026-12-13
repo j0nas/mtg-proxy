@@ -5,6 +5,12 @@ queries with ETX-terminated strings: ``write`` sends bytes, ``reply`` waits for 
 complete reply, ``drain`` discards (and returns) anything unread. Everything that crosses the
 wire, and every movement event the BLE link reports on its side channel, goes to the session
 log with a timestamp — the log is how we learn what the machine actually does.
+
+A transport raises only ``TransportError``, whatever its library raises underneath (bleak's
+``BleakError``, libusb's ``USBError``, an asyncio cancellation), and ``close`` never raises: the cut
+loop treats a ``TransportError`` as the Cameo gone, and anything else escaped it as a traceback
+(2026-12-13, docs/lessons.md). ``queues`` says whether the machine behind it buffers what it is sent,
+so that "ready" right after a write can come before the machine has started on it.
 """
 
 from __future__ import annotations
@@ -23,11 +29,13 @@ Log = Callable[..., None]  # log(event, **fields)
 
 
 class TransportError(OSError):
-    pass
+    """The Cameo can't be reached, or stopped answering: switched off, out of Bluetooth range, the
+    cable out. The message is for the session log; the cut's own message says what to do."""
 
 
 class Transport(Protocol):
     name: str
+    queues: bool  # the machine buffers what it is sent (Session.wait_ready's ``moved``)
 
     def write(self, data: bytes) -> None: ...
     def reply(self, timeout: float) -> bytes | None: ...
@@ -90,6 +98,7 @@ class BleTransport:
     CHUNK = 20  # until the link reports its MTU
     MAX_CHUNK = 128  # Studio writes up to 137 bytes at once; stay below what it has proven
     SETTLE_S = 1.0
+    queues = True
 
     def __init__(self, log: Log):
         self.log = log
@@ -102,12 +111,21 @@ class BleTransport:
         self.thread.start()
 
     def _run(self, coro, timeout: float):
+        """Run ``coro`` on the link's loop. Whatever it raises comes out as a TransportError: on
+        2026-12-13 a Cameo switched off mid-cut raised bleak's own "disconnected" (or, on the next write,
+        "Service Discovery has not been performed yet"), which nothing caught."""
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
         try:
             return fut.result(timeout)
+        except TransportError:
+            raise
         except TimeoutError as e:
             fut.cancel()
             raise TransportError("The Cameo stopped answering over Bluetooth (timed out).") from e
+        except Exception as e:  # BleakError, a cancelled future: the link is gone
+            fut.cancel()
+            why = self.replies.dead or f"{type(e).__name__}: {e}"
+            raise TransportError(f"Lost the connection to the Cameo over Bluetooth ({why}).") from e
 
     @staticmethod
     def discover(timeout: float = 8.0) -> list[tuple[str, str]]:
@@ -120,6 +138,7 @@ class BleTransport:
 
     @classmethod
     def connect(cls, name: str, log: Log, timeout: float = 20.0) -> BleTransport:
+        """Find the Cameo by its advertised name for up to ``timeout`` s and connect."""
         t = cls(log)
         try:
             t._run(t._connect(name, timeout), timeout * 2 + 10)
@@ -175,6 +194,8 @@ class BleTransport:
     def write(self, data: bytes) -> None:
         self.log("tx", data=data)
         for i in range(0, len(data), self.chunk):
+            if self.replies.dead:  # the link reported itself gone: no write can arrive
+                raise TransportError(f"Lost the connection to the Cameo ({self.replies.dead}).")
             self._run(self._write(data[i : i + self.chunk]), 10.0)
 
     async def _write(self, chunk: bytes) -> None:
@@ -194,8 +215,8 @@ class BleTransport:
         return self.replies.clear()
 
     def close(self) -> None:
-        if self.client is not None and self.client.is_connected:
-            with contextlib.suppress(Exception):  # closing is best-effort
+        with contextlib.suppress(Exception):  # closing is best-effort, and the link may be gone
+            if self.client is not None and self.client.is_connected:
                 self._run(self.client.disconnect(), 5.0)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5.0)
@@ -207,6 +228,7 @@ class UsbTransport:
 
     IDS: ClassVar = ((0x3844, 0x0001), (0x3844, 0x0002))  # Cameo 5 Alpha, Alpha Plus
     OUT, IN = 0x01, 0x82
+    queues = True
 
     def __init__(self, log: Log):
         import usb1
@@ -215,16 +237,27 @@ class UsbTransport:
         self.replies = _Replies(log)
         self.ctx = usb1.USBContext()
         self.handle = None
-        for vid, pid in self.IDS:
-            self.handle = self.ctx.openByVendorIDAndProductID(vid, pid)
+        why = None
+        try:
+            for vid, pid in self.IDS:
+                self.handle = self.ctx.openByVendorIDAndProductID(vid, pid)
+                if self.handle is not None:
+                    break
             if self.handle is not None:
-                break
+                self.handle.claimInterface(0)
+        except usb1.USBError as e:  # busy (Silhouette Studio has it), or gone as it was opened
+            why = f"{e}"
+            if self.handle is not None:
+                with contextlib.suppress(usb1.USBError):
+                    self.handle.close()
+            self.handle = None
         if self.handle is None:
             self.ctx.close()
             raise TransportError(
-                "Can't find the Cameo on USB.\nCheck the cable is plugged in and the Cameo is switched on."
+                "Can't find the Cameo on USB"
+                + (f" ({why})" if why else "")
+                + ".\nCheck the cable is plugged in and the Cameo is switched on."
             )
-        self.handle.claimInterface(0)
         self.name = "usb"
         self.stop = threading.Event()
         self.reader = threading.Thread(target=self._read_loop, name="cameo-usb", daemon=True)
@@ -246,8 +279,15 @@ class UsbTransport:
                 self.replies.feed(bytes(data))
 
     def write(self, data: bytes) -> None:
+        import usb1
+
         self.log("tx", data=data)
-        self.handle.bulkWrite(self.OUT, data, timeout=10000)
+        if self.replies.dead:
+            raise TransportError(f"Lost the connection to the Cameo ({self.replies.dead}).")
+        try:
+            self.handle.bulkWrite(self.OUT, data, timeout=10000)
+        except usb1.USBError as e:  # no device (switched off, the cable out), or a stalled write
+            raise TransportError(f"Lost the connection to the Cameo over USB ({e}).") from e
 
     def reply(self, timeout: float) -> bytes | None:
         return self.replies.take(timeout)
@@ -256,17 +296,21 @@ class UsbTransport:
         return self.replies.clear()
 
     def close(self) -> None:
+        import usb1
+
         self.stop.set()
         self.reader.join(2.0)
-        self.handle.releaseInterface(0)
-        self.handle.close()
-        self.ctx.close()
+        for step in (lambda: self.handle.releaseInterface(0), self.handle.close, self.ctx.close):
+            with contextlib.suppress(usb1.USBError):  # a device that is gone can't be released
+                step()
         self.log("closed")
 
 
 class RecordingTransport:
     """A dry run's machine: records every byte and answers from ``answers``, command prefix →
     reply, or → a list of replies used in turn (the last one repeats)."""
+
+    queues = False  # it answers at once: nothing waits in a buffer
 
     def __init__(self, log: Log, answers: dict[bytes, bytes | list[bytes]]):
         self.log = log

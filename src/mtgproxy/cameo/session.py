@@ -7,10 +7,17 @@ scan the machine's origin is the top-left mark's corner, so a page point maps to
 (x − inset + bias_x, y − top + bias_y), stretched by the frame's run-ups (``Frame.machine``).
 When the sensor measured the marks instead (``survey``), a page point maps through that fit.
 Nothing may leave the paper.
+
+A job's ``Progress`` says how far its cut got when it stops part way: what went to the machine, and
+which lines the machine is known to have finished. The cut goes out in pieces, and a line counts
+only once the machine was seen working on the piece holding its end and then stopping, never while
+it waits in the machine's buffer.
 """
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import json
 import math
 import time
@@ -22,7 +29,7 @@ from typing import TYPE_CHECKING
 from . import protocol as p
 from .geometry import Polyline, bbox
 from .proof import Target
-from .transport import Transport
+from .transport import Transport, TransportError
 
 if TYPE_CHECKING:
     from .reading import DebugSensor
@@ -38,11 +45,25 @@ class CutError(Exception):
         self.detail = detail
 
 
+class Interrupted(CutError):
+    """The machine stopped part way through a job's cut (``Session.cut``), its status ``state``. What
+    was cut by then is the caller's to say, from the job's ``Progress``."""
+
+    def __init__(self, state: str):
+        why = "the mat came out" if state == "unloaded" else f"it says {state}"
+        super().__init__(f"The Cameo stopped in the middle of the cut ({why}).")
+        self.state = state
+
+
 SCAN_TIMEOUT_S = 90.0  # a whole scan, the firmware's own second try included (28 s on 2026-10-25)
 SLOW_SCAN_S = 16.0  # a scan this long is the firmware's retry (17 s and up; 11-12 s otherwise)
 USUAL_SCAN_S = "11-12 s"
 CHUNK_BYTES = 1024
 CHUNK_TIMEOUT_S = 180.0
+# s a "ready" must hold, after a piece of a cut was sent, before it counts without the machine having
+# been seen moving: a piece it finished between two polls. The machine answers "ready" for up to about
+# 0.7 s after a piece arrives before it starts on it (7 of 2138 pieces in output/cut to 2026-12-13).
+READY_HOLD_S = 1.5
 # s between status polls while the head moves to a reading: at 0.5 s every reading waited 0.25 s
 # on average for nothing, and a survey takes about 30 of them.
 SENSE_POLL_S = 0.1
@@ -200,7 +221,13 @@ POINTS_PER_DRAW = 32  # keeps each D command under ~400 bytes
 def cut_commands(job: Job) -> list[str]:
     """A move to each path's start, then its points as multi-point draws, in SU with repeats
     (points that round to the same 0.05 mm step) dropped."""
-    cmds: list[str] = []
+    return [c for cmds in line_commands(job) for c in cmds]
+
+
+def line_commands(job: Job) -> list[list[str]]:
+    """``cut_commands`` line by line: for each of ``job.lines`` its move and draws, none for a line too
+    short to cut, so that a piece of the cut can be traced back to the lines it finishes."""
+    out: list[list[str]] = []
     for line in registered(job):
         pts: list[tuple[int, int]] = []
         for x, y in line:
@@ -208,11 +235,16 @@ def cut_commands(job: Job) -> list[str]:
             if not pts or pt != pts[-1]:
                 pts.append(pt)
         if len(pts) < 2:
+            out.append([])
             continue
-        cmds.append(f"M{pts[0][0]},{pts[0][1]}")
         rest = pts[1:]
-        cmds.extend(p.draw_path(rest[i : i + POINTS_PER_DRAW]) for i in range(0, len(rest), POINTS_PER_DRAW))
-    return cmds
+        out.append(
+            [
+                f"M{pts[0][0]},{pts[0][1]}",
+                *(p.draw_path(rest[i : i + POINTS_PER_DRAW]) for i in range(0, len(rest), POINTS_PER_DRAW)),
+            ]
+        )
+    return out
 
 
 class SessionLog:
@@ -255,6 +287,17 @@ class SessionLog:
 
 
 @dataclass
+class Progress:
+    """How far a job's own cut got (``Session.cut_job``), for a stop part way through it: ``sent``
+    once any of its scores or cuts went to the machine, ``scored`` once its scores are done, and
+    ``done`` how many of ``job.lines`` the machine has finished, on their last pass."""
+
+    sent: bool = False
+    scored: bool = False
+    done: int = 0
+
+
+@dataclass
 class Session:
     t: Transport
     log: SessionLog
@@ -262,6 +305,7 @@ class Session:
     # The debug sensor (``reading.DebugSensor``) once the firmware's debug set is open and it answered;
     # the readings before the scan then use it, and without it they use TB63 (``sense``).
     sensor: DebugSensor | None = None
+    progress: Progress = field(default_factory=Progress)
 
     def send(self, *commands: str) -> None:
         self.touched = True
@@ -280,28 +324,54 @@ class Session:
         return self.t.reply(timeout)
 
     def status(self) -> str:
-        return p.status_of(self.query(p.raw(p.STATUS)))
+        """'ready', 'moving', 'unloaded', 'paused' (``protocol.status_of``). No reply raises a
+        TransportError: the machine answers this query at once, moving or not, so silence is a Cameo
+        that went off or out of reach before the link noticed."""
+        reply = self.query(p.raw(p.STATUS))
+        if reply is None:
+            raise TransportError("The Cameo stopped answering (no reply to the status query).")
+        return p.status_of(reply)
 
-    def wait_ready(self, timeout: float, poll: float = 0.5, out_pause: bool = True) -> str:
+    def wait_ready(
+        self, timeout: float, poll: float = 0.5, out_pause: bool = True, started: bool = True
+    ) -> str:
         """Poll until the machine stops moving: its status then. A pause on the machine waits for
         the operator to press pause again, however long, and doesn't count against ``timeout``.
         On 2026-10-26 the driver took a pause mid-cut for an error, sent the head home and let go,
         and the machine's pause button could no longer resume the cut. With ``out_pause`` False a
         pause counts like any wait: the return to the origin after an interrupt, which waited on a
-        paused machine for ever on 2026-11-01."""
+        paused machine for ever on 2026-11-01.
+
+        With ``started`` False, just after a piece of a cut went to a machine that buffers what it is
+        sent (``Transport.queues``), "ready" counts once the machine was seen moving, or once it has
+        held for READY_HOLD_S: the machine can answer "ready" before it starts on the piece. On
+        2026-12-02 the last two pieces of a vadrik-swaps sheet were each answered "ready" at once, and
+        the driver sent the head home and closed the link with them still in the machine."""
         end = time.monotonic() + timeout
         told = False
+        started = started or not getattr(self.t, "queues", False)
+        held: float | None = None  # since when "ready" has held, before the machine was seen moving
         while True:
             s = self.status()
+            now = time.monotonic()
             if s == "paused" and not out_pause:
-                if time.monotonic() > end:
+                if now > end:
                     return s
             elif s == "paused":
+                started = True
                 if not told:
                     self.log.warn("Paused on the Cameo: press its pause button again to carry on")
                     told = True
-                end = time.monotonic() + timeout
-            elif s != "moving" or time.monotonic() > end:
+                end = now + timeout
+            elif s == "moving":
+                started = True
+                if now > end:
+                    return s
+            elif s == "ready" and not started:
+                held = now if held is None else held
+                if now - held >= READY_HOLD_S or now > end:
+                    return s
+            else:
                 return s
             time.sleep(poll)
 
@@ -392,10 +462,14 @@ class Session:
             "from the origin: about 2 mm below the square's top edge, a few mm left of it) starts elsewhere",
         )
 
-    def cut(self, job: Job) -> None:
+    def cut(self, job: Job, count: bool = False) -> None:
         """Send the cut in ≤1 KB pieces split between commands, letting the machine finish each
-        before the next (the old driver's pacing: slow, but it never overran the Cameo's buffer)."""
-        data = p.cmd(*cut_commands(job))
+        before the next (the old driver's pacing: slow, but it never overran the Cameo's buffer).
+        With ``count``, ``progress.done`` follows how many of ``job.lines`` the machine has finished:
+        a line counts once the piece holding its last command is done."""
+        per_line = line_commands(job)
+        data = p.cmd(*(c for cmds in per_line for c in cmds))
+        ends = list(itertools.accumulate(sum(len(c) + 1 for c in cmds) for cmds in per_line))  # + ETX
         i = 0
         while i < len(data):
             if len(data) - i <= CHUNK_BYTES:
@@ -405,11 +479,11 @@ class Session:
                 end = (cut if cut >= i else data.index(p.ETX.encode(), i)) + 1
             self.touched = True
             self.t.write(data[i:end])
-            state = self.wait_ready(CHUNK_TIMEOUT_S, poll=0.05)
+            state = self.wait_ready(CHUNK_TIMEOUT_S, poll=0.05, started=False)
             if state != "ready":
-                raise CutError(
-                    f"The Cameo stopped in the middle of the cut (it says {state}): part of the sheet is cut."
-                )
+                raise Interrupted(state)
+            if count:
+                self.progress.done = bisect.bisect_right(ends, end)
             i = end
         self.log("cut_done", bytes=len(data))
 
@@ -426,7 +500,9 @@ class Session:
                 raise CutError("the job has scored lines but no blade to score them with")
             b = job.score_blade
             self.setup(b, job.frame, low)
+            self.progress.sent = True
             self.cut(replace(job, lines=job.scores))
+            self.progress.scored = True
             self.log.say(
                 f"Scored {len(job.scores)} fold line(s)", f"force {b.force}, speed {b.speed}, depth {b.depth}"
             )
@@ -435,7 +511,8 @@ class Session:
                 between()
         for n in range(1, job.repeat + 1):
             self.log.say("Cutting" if job.repeat == 1 else f"Cutting, pass {n} of {job.repeat}")
-            self.cut(job)
+            self.progress.sent = True
+            self.cut(job, count=n == job.repeat)  # a line is cut whole on its last pass
 
     def finish(self) -> None:
         """Return to the origin (never move it). Safe to call after an error."""

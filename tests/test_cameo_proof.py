@@ -47,7 +47,7 @@ def starts():
 def answers(*replies):
     asked = []
 
-    def confirm(round_, rescan):
+    def confirm(round_, rescan, tick=None):
         asked.append((round_, rescan))
         return replies[len(asked) - 1]
 
@@ -223,7 +223,7 @@ def test_a_job_scans_tb123_from_inside_the_square_and_traces_a_target_inside_the
 
 
 def test_no_answer_on_the_terminal_means_stop():
-    def closed(round_, rescan):
+    def closed(round_, rescan, tick=None):
         raise EOFError
 
     t = machine()
@@ -237,7 +237,7 @@ def test_a_mat_that_went_out_while_the_proof_waited_cuts_nothing_more(reply):
     y would have cut the job through the old fit, and r rescans without the reload's origin."""
     t = machine()
 
-    def unload_and_reload(round_, rescan):  # out, and back in by the time they answer
+    def unload_and_reload(round_, rescan, tick=None):  # out, and back in by the time they answer
         t.answers[b"\x1b\x05"] = [b"2\x03", b"0\x03"]
         return reply
 

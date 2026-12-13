@@ -516,10 +516,15 @@ The job follows Silhouette Studio's own conversation with this machine, recorded
   a score by its stroke. Everything inside an outline is cut before it, nearest start first.
   Closed loops are cut as continuous laps with a 0.5 mm overcut.
 - `protocol`: the GP-GL strings, pinned by the tests to Studio's.
-- `transport`: Bluetooth LE (bleak), USB (libusb1), or a recording stand-in for dry runs.
+- `transport`: Bluetooth LE (bleak), USB (libusb1), or a recording stand-in for dry runs. Whatever
+  bleak or libusb raise, a transport raises only `TransportError`: the Cameo switched off, out of
+  range or unplugged.
 - `session`: preflight (refuses without a loaded mat), mark description and scan, blade setup,
   the scores with their own blade, and the cut in ≤1 KB pieces with a status wait between them.
-  It always returns to the origin and never moves it.
+  The wait takes "ready" only once the machine has been seen moving on the piece (or after 1.5 s
+  of "ready"), since the machine can answer "ready" for up to 0.7 s before it starts on a piece it
+  holds. That also tells which cards the machine has finished when a cut stops part way. It always
+  returns to the origin and never moves it.
 - `proof`: the proof targets, the edge a proof cut traces, and whether one would touch the job.
 
 Registration:

@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import datetime
 import json
+import select
+import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -647,20 +650,35 @@ its edge and the backing under it.
     q  stop: nothing more is cut, the head goes home"""
 
 
-def ask_operator(round_: int, rescan: bool) -> str:
-    """Asked on the terminal between the proof cut and the cut (cameo.driver.prove)."""
+def ask_operator(round_: int, rescan: bool, tick: Callable[[], None] = lambda: None) -> str:
+    """Asked on the terminal between the proof cut and the cut (cameo.driver.prove), or answered on
+    stdin by the deck box. ``tick`` polls the machine about once a second while the answer is awaited,
+    on this thread, so a Cameo that goes off stops the wait and leaves nothing reading the terminal."""
     if round_ == 0:
         print(PROOF_HELP)
     else:
         print(f"Round {round_ + 1}'s proof cut went on the next square: look at that one.")
     choices = "y/r/q" if rescan else "y/q"
     while True:
-        a = input(f"The cut on the square's edge all round? [{choices}] ").strip().lower()[:1]
+        print(f"The cut on the square's edge all round? [{choices}] ", end="", flush=True)
+        a = _answer(tick).strip().lower()[:1]
         if a in ("y", "q") or (rescan and a == "r"):
             return a
 
 
-def dry_confirm(round_: int, rescan: bool) -> str:
+def _answer(tick: Callable[[], None], every_s: float = 1.0) -> str:
+    """The next line on stdin, ``tick()`` every ``every_s`` s until it comes. EOFError once stdin is closed."""
+    while True:
+        ready, _, _ = select.select([sys.stdin], [], [], every_s)
+        if ready:
+            line = sys.stdin.readline()
+            if not line:
+                raise EOFError
+            return line
+        tick()
+
+
+def dry_confirm(round_: int, rescan: bool, tick: Callable[[], None] = lambda: None) -> str:
     tell.line("Dry run: the proof cut answered y")
     return "y"
 

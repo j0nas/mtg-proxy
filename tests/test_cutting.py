@@ -253,7 +253,7 @@ def test_a_proxy_sheets_targets_are_its_layouts_and_an_svg_sheet_has_only_its_fl
 def test_a_stop_at_the_proof_cut_says_how_far_the_targets_are_cut_and_a_retry_takes_the_next(
     monkeypatch, tmp_path
 ):
-    monkeypatch.setattr(cutting, "dry_confirm", lambda round_, rescan: "q")
+    monkeypatch.setattr(cutting, "dry_confirm", lambda round_, rescan, tick=None: "q")
     o = cutting.CutOptions(proof=True, dry_run=True, out_dir=tmp_path)
     with pytest.raises(
         cutting.CutError,
@@ -261,7 +261,7 @@ def test_a_stop_at_the_proof_cut_says_how_far_the_targets_are_cut_and_a_retry_ta
     ):
         cutting.run_cut(o)
     assert o.proof_from == 1
-    monkeypatch.setattr(cutting, "dry_confirm", lambda round_, rescan: "y")
+    monkeypatch.setattr(cutting, "dry_confirm", lambda round_, rescan, tick=None: "y")
     assert cutting.run_cut(o) == 0 and o.proof_from == 2  # the retry traced target 2
     transcript = (tmp_path / "3x3.cmds").read_text("latin1")
     assert "FX10,1\x03TJ0\x03!5,1" in transcript  # with proof.BLADE
