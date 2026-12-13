@@ -979,6 +979,11 @@ def blade(
             cutmenu.edit_blade(preset)
         except KeyboardInterrupt:
             raise typer.Exit(130) from None
+    say_blades(preset)
+
+
+def say_blades(preset: str | None = None) -> None:
+    """Each preset's blade as cuts take it now (``preset`` only that one), with what was saved."""
     for name, p in cutting.presets().items():
         if preset in (None, name):
             changed = cutting.blade_changes(name)

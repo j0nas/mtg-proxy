@@ -42,6 +42,7 @@ def run() -> None:
         "make": ("Make sheets from a deck", make),
         "print": ("Print a sheet", print_sheet),
         "cut": ("Cut a sheet", cut_sheet),
+        "blade": ("Blade settings: more force for a dull blade", blade_settings),
         "redo": ("Requeue miscut cards", redo),
         "backlog": ("Make the backlog sheet", backlog_sheet),
         "duplex": ("Put several runs' double-faced cards on one duplex sheet", duplex_sheet),
@@ -197,6 +198,12 @@ def cut_sheet(run: Path | None = None) -> None:
         probe=probe,
         slots=cutmenu.say(picked.slots),
     )
+
+
+def blade_settings() -> None:
+    """A preset's force, speed, depth or passes, saved for every cut after (cutmenu.edit_blade)."""
+    cutmenu.edit_blade()
+    cli.say_blades()
 
 
 # --- redo, backlog, notes -----------------------------------------------------

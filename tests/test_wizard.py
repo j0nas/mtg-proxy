@@ -328,6 +328,20 @@ def test_quitting_the_cut_menu_cuts_nothing(monkeypatch, proxies_root, cuts):
     assert cuts == []
 
 
+def test_blade_settings_from_the_menu_save_more_force(monkeypatch, capsys):
+    from mtgproxy import cutting
+
+    asked = script(monkeypatch, "blade", "laminate", "force", "+1", "done", "quit")
+    start()
+    assert asked[0][2][3] == "Blade settings: more force for a dull blade"
+    assert asked[1][1] == "Blade settings of which preset?"
+    assert cutting.presets()["laminate"].force == 21
+    assert (
+        "laminate: force 21 · speed 25 · depth 5 · 3 passes  (force 21 (built-in 20)"
+        in capsys.readouterr().out
+    )
+
+
 def test_cut_flow_defaults_are_cuts():
     """The wizard calls cut_flow on its defaults, which must be the cut command's."""
     defaults = {n: p.default for n, p in inspect.signature(cli.cut_flow).parameters.items()}

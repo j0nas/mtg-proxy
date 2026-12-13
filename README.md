@@ -448,8 +448,8 @@ Settings, AutoBlade only (the Kraft blade can't turn the 3 mm corners):
 A run's `run.json` picks the preset when `--preset` isn't given: `foil` for a `--foil` run,
 `laminate` for everything else. Explicit flags override the preset.
 
-A blade dulls, and a dull one wants more force. "Blade settings…" in the cut menu, and in the menu
-Enter brings up after each sheet, changes a preset's force, speed, depth or passes: type a number
+A blade dulls, and a dull one wants more force. "Blade settings" in the `mtg-proxy` menu, also in
+the cut menu and in the menu Enter brings up after each sheet, changes a preset's force, speed, depth or passes: type a number
 or a change (`+1`, `-1`). From the shell, `mtg-proxy blade laminate --force +1` does the same, and a
 bare `mtg-proxy blade` lists the presets as they cut now. The change is saved at once in
 `data/blade.json` (this Mac's, gitignored) and every cut after takes it, the rest of the batch
