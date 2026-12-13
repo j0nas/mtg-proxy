@@ -119,7 +119,7 @@ def test_make_flows_into_print_and_cut_with_the_run_carried_along(
 ):
     asked = script(
         monkeypatch,
-        "make", ["basics", "fancy"], "https://moxfield.com/decks/abc",  # make
+        "make", ["main", "basics", "fancy"], "https://moxfield.com/decks/abc",  # make
         True,  # print now?
         True,  # confirm the queue
         True,  # cut now?
@@ -147,20 +147,20 @@ def test_make_flows_into_print_and_cut_with_the_run_carried_along(
 
 
 def test_skipping_print_still_offers_the_cut(monkeypatch, built, printed, cuts):
-    script(monkeypatch, "make", [], "decks/x.txt", False, True, "default", "quit")
+    script(monkeypatch, "make", ["main"], "decks/x.txt", False, True, "default", "quit")
     start()
     assert printed == [] and len(cuts) == 1
 
 
 def test_skipping_both_goes_back_to_the_menu(monkeypatch, built, printed, cuts):
-    asked = script(monkeypatch, "make", [], "decks/x.txt", False, False, "quit")
+    asked = script(monkeypatch, "make", ["main"], "decks/x.txt", False, False, "quit")
     start()
     assert printed == [] and cuts == []
     assert asked.messages().count("mtg-proxy:") == 2
 
 
 def test_declining_the_queue_sends_nothing_but_offers_the_cut(monkeypatch, built, printed, cuts):
-    asked = script(monkeypatch, "make", [], "decks/x.txt", True, False, False, "quit")
+    asked = script(monkeypatch, "make", ["main"], "decks/x.txt", True, False, False, "quit")
     start()
     assert printed == [] and cuts == [] and "Cut it now?" in asked.messages()
 
@@ -173,21 +173,28 @@ def test_a_failed_print_is_not_retried_and_does_not_offer_the_cut(monkeypatch, b
         raise printing.PrintError("cannot reach the PC")
 
     monkeypatch.setattr(printing, "print_pdf", boom)
-    asked = script(monkeypatch, "make", [], "decks/x.txt", True, True, "quit")
+    asked = script(monkeypatch, "make", ["main"], "decks/x.txt", True, True, "quit")
     start()
     assert len(calls) == 1 and "Cut it now?" not in asked.messages()
     assert "cannot reach the PC" in capsys.readouterr().err
 
 
 def test_a_deck_path_is_expanded_and_a_url_kept(monkeypatch, built, printed):
-    script(monkeypatch, "make", [], "~/decks/x.txt", False, False, "quit")
+    script(monkeypatch, "make", ["main"], "~/decks/x.txt", False, False, "quit")
     start()
     assert built[0].deck.endswith("/decks/x.txt") and not built[0].deck.startswith("~")
 
 
 def test_the_fill_box_asks_for_the_filler_deck(monkeypatch, built, printed):
     script(
-        monkeypatch, "make", ["fill"], "decks/x.txt", "https://moxfield.com/decks/abc", False, False, "quit"
+        monkeypatch,
+        "make",
+        ["main", "fill"],
+        "decks/x.txt",
+        "https://moxfield.com/decks/abc",
+        False,
+        False,
+        "quit",
     )
     start()
     assert (built[0].deck, built[0].fill) == ("decks/x.txt", "https://moxfield.com/decks/abc")
@@ -196,21 +203,39 @@ def test_the_fill_box_asks_for_the_filler_deck(monkeypatch, built, printed):
 @pytest.mark.parametrize(
     ("ticked", "boards"),
     [
-        ([], ["main"]),
-        (["side"], ["main", "side"]),
-        (["considering"], ["main", "considering"]),
-        (["side", "considering", "basics"], ["main", "side", "considering"]),
+        (["main"], ["main"]),
+        (["main", "side"], ["main", "side"]),
+        (["main", "considering", "basics"], ["main", "considering"]),
+        (["side"], ["side"]),
+        (["considering"], ["considering"]),
+        (["side", "considering"], ["side", "considering"]),
     ],
 )
-def test_the_board_boxes_add_the_sideboard_and_the_considering_cards(
+def test_the_board_boxes_pick_any_mix_of_main_sideboard_and_considering(
     monkeypatch, built, printed, ticked, boards
 ):
     asked = script(monkeypatch, "make", ticked, "https://moxfield.com/decks/abc", False, False, "quit")
     start()
     assert built[0].boards == boards
     options = next(titles for kind, _, titles in asked if kind == "checkbox")
-    assert "also the sideboard (Moxfield and Archidekt decks)" in options
-    assert "also the considering cards (Moxfield and Archidekt decks)" in options
+    assert {"the main deck", "the sideboard (Moxfield and Archidekt decks)"} <= set(options)
+    assert "the considering cards (Moxfield and Archidekt decks)" in options
+
+
+def test_the_main_deck_box_starts_ticked_and_a_deck_needs_some_board(monkeypatch):
+    seen = {}
+
+    def checkbox(message, choices, **kw):
+        seen.update(ticked={c.value: c.checked for c in choices}, validate=kw["validate"])
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(wizard.questionary, "checkbox", checkbox)
+    with pytest.raises(KeyboardInterrupt):
+        wizard.make()
+    assert [v for v, on in seen["ticked"].items() if on] == ["main"]
+    ok = seen["validate"]
+    assert ok(["main"]) is True and ok(["side"]) is True and ok(["test"]) is True
+    assert "tick the main deck" in ok(["basics", "fancy"])
 
 
 def test_the_test_sheet_asks_for_no_deck_and_prints_on_plain(monkeypatch, built, printed, cuts):
@@ -224,7 +249,7 @@ def test_the_test_sheet_asks_for_no_deck_and_prints_on_plain(monkeypatch, built,
 def test_the_foil_box_builds_a_foil_run_that_prints_on_the_holo_queue_and_cuts_as_foil(
     monkeypatch, built, printed, cuts, proxies_root
 ):
-    asked = script(monkeypatch, "make", ["foil"], "decks/x.txt", True, True, True, "default", "quit")
+    asked = script(monkeypatch, "make", ["main", "foil"], "decks/x.txt", True, True, True, "default", "quit")
     start()
     opts = built[0]
     assert opts.foil and not opts.duplex_dfc and opts.paper == "holo"  # each face its own sticker
@@ -242,7 +267,7 @@ def test_a_build_that_fails_says_so_and_returns_to_the_menu(monkeypatch, capsys)
         raise build.BuildError("no decklist given")
 
     monkeypatch.setattr(build, "run_build", boom)
-    asked = script(monkeypatch, "make", [], "decks/x.txt", "quit")
+    asked = script(monkeypatch, "make", ["main"], "decks/x.txt", "quit")
     start()
     assert "no decklist given" in capsys.readouterr().err
     assert asked.messages().count("mtg-proxy:") == 2
@@ -456,11 +481,11 @@ def test_notes_shows_the_picked_runs(monkeypatch, proxies_root):
 CANCEL_POINTS = {
     "top menu": [CANCEL],
     "make options": ["make", CANCEL],
-    "make deck": ["make", [], CANCEL],
-    "print now": ["make", [], "d.txt", CANCEL],
+    "make deck": ["make", ["main"], CANCEL],
+    "print now": ["make", ["main"], "d.txt", CANCEL],
     "print run": ["print", CANCEL],
     "print confirm": ["print", "{new}", CANCEL],
-    "cut now": ["make", [], "d.txt", False, CANCEL],
+    "cut now": ["make", ["main"], "d.txt", False, CANCEL],
     "cut menu": ["cut", CANCEL],
     "redo run": ["redo", CANCEL],
     "redo refs": ["redo", "{new}", CANCEL],

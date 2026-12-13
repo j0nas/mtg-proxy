@@ -124,8 +124,9 @@ fetch honors. `--board considering` exists because Moxfield can't export its Con
 Private decks are not reachable.
 
 `--board` takes more than one board, repeated or as a list: `--board main,side,considering` prints
-the deck, its sideboard and its considering cards in the same run, and the wizard's "also the
-sideboard" and "also the considering cards" boxes add those to the deck. The run is named after the
+the deck, its sideboard and its considering cards in the same run. The wizard has a box for each
+board, with "the main deck" ticked to start: untick it to print only the sideboard or the
+considering cards (`--board side`, `--board side,considering`). The run is named after the
 boards it prints: `<deck>-with-side`, `<deck>-with-side-and-considering`, and a board on its own is
 `<deck>-side` or `<deck>-considering` as before. The saved decklist keeps each board under its MTGA
 header (Deck, Sideboard, Maybeboard), which the engine skips, so a card on two boards prints once

@@ -75,14 +75,25 @@ def _ask_deck(message: str) -> str:
 
 
 # --- make ---------------------------------------------------------------------
+BOARDS = ("main", "side", "considering")
+
+
+def _some_board(picked: list[str]) -> bool | str:
+    """The make options' check: a deck build needs at least one board ticked."""
+    if "test" in picked or any(b in picked for b in BOARDS):
+        return True
+    return "tick the main deck, the sideboard or the considering cards"
+
+
 def make() -> None:
     picked = _ask(
         questionary.checkbox(
             "Options (space ticks, Enter goes on):",
             choices=[
+                Choice("the main deck", "main", checked=True),
+                Choice("the sideboard (Moxfield and Archidekt decks)", "side"),
+                Choice("the considering cards (Moxfield and Archidekt decks)", "considering"),
                 Choice("include basic lands", "basics"),
-                Choice("also the sideboard (Moxfield and Archidekt decks)", "side"),
-                Choice("also the considering cards (Moxfield and Archidekt decks)", "considering"),
                 Choice(
                     "fancy art for cards the list gives no printing (showcase, borderless, extended, full art)",
                     "fancy",
@@ -93,6 +104,7 @@ def make() -> None:
                 Choice("fill the last page of each PDF with cards from another deck", "fill"),
                 Choice("test gauge sheet instead of a deck (no Scryfall)", "test"),
             ],
+            validate=_some_board,
         )
     )
     deck = fill = None
@@ -103,7 +115,7 @@ def make() -> None:
     result = cli.build_and_report(
         build.BuildOptions(
             deck=deck,
-            boards=["main", *(b for b in ("side", "considering") if b in picked)],
+            boards=[b for b in BOARDS if b in picked],
             fancy_art="fancy" in picked,
             include_basics="basics" in picked,
             test_mode="test" in picked,
