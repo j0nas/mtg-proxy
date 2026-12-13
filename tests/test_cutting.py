@@ -800,6 +800,20 @@ def test_a_cameo_off_before_anything_is_cut_is_waited_for_and_the_job_starts_aga
 
 
 @needs_engine
+def test_a_mat_that_comes_out_during_the_proof_cut_has_cut_no_card(monkeypatch, tmp_path):
+    from fake_cameo import Cameo, UsbStandIn
+
+    UsbStandIn(Cameo(unload_at=1)).install(monkeypatch)  # the proof square is the first piece
+    o = cutting.CutOptions(connection="usb", check=False, register="scan", proof=True, out_dir=tmp_path)
+    with pytest.raises(cutting.CutError) as e:
+        cutting.run_cut(o)
+    assert str(e.value) == (
+        "The Cameo stopped during the proof cut (the mat came out): nothing else was cut.\nLoad the sheet again."
+    )
+    assert (e.value.stage, e.value.left) == ("machine", None)  # nothing cut: it starts again by itself
+
+
+@needs_engine
 def test_a_mat_that_comes_out_mid_cut_says_which_cards_are_cut(monkeypatch, tmp_path):
     from fake_cameo import Cameo, UsbStandIn
 

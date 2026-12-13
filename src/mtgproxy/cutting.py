@@ -632,7 +632,8 @@ def run_cut(o: CutOptions) -> int:
         elif isinstance(e, session.Interrupted) and progress.sent:
             msg = f"{msg.rstrip('.')}: {say_cut(finished, slots)}.\nLoad the sheet again, then choose what to cut."
         elif isinstance(e, session.Interrupted):  # in the proof cut, before any of the job
-            msg = f"{msg.rstrip('.')}, at the proof cut: nothing else was cut.\nLoad the sheet again."
+            why = "the mat came out" if e.state == "unloaded" else f"it says {e.state}"
+            msg = f"The Cameo stopped during the proof cut ({why}): nothing else was cut.\nLoad the sheet again."
         note = "" if o.proof_from == start_from else proof_note(o)
         detail = "; ".join(filter(None, (str(e) if msg != str(e) else None, getattr(e, "detail", None))))
         log("error", msg=msg, **({"detail": detail} if detail else {}), sent=progress.sent, finished=finished)
