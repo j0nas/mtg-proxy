@@ -79,13 +79,18 @@ class Mode:
     leg_halvings: int = LEG_HALVINGS
     square_halvings: int = SQUARE_HALVINGS
     far_halvings: int = FAR_HALVINGS
+    faint: bool = False  # a line that never reads halfway to full ink is measured against its own ink
 
 
 TB63_MODE = Mode()
 # a2: legs read 1.1-1.25 mm wide at half level, so readings 0.5 mm apart always land on one; each leg
 # edge to 0.19 mm by halving, the square's far edge to 0.16 mm (2026-11-11: edges are sharp, repeating
 # within 0.005 mm). Eight readings with no paper round a mark and it is given up: 1.5 s.
-A2_MODE = Mode(sensing.A2_SCALE, step=0.5, blind=8, leg_halvings=3, square_halvings=5, far_halvings=3)
+# Faint legs (``sensing.A2_FAINT``): a leg read 0.63 of the paper beside it at its darkest, short of
+# halfway to full ink, and the survey passed it by and took the paper's edge 5 mm on for the leg.
+A2_MODE = Mode(
+    sensing.A2_SCALE, step=0.5, blind=8, leg_halvings=3, square_halvings=5, far_halvings=3, faint=True
+)
 
 
 @dataclass(frozen=True)
@@ -149,18 +154,26 @@ def line(
     """Both edges of the line that reads ``level`` at ``t``, each looked for within ``reach``, where
     the level crosses halfway from ``paper`` to full ink. A reading short of halfway is the line's
     blurred edge: the reading half a STEP to either side that passes it stands in, and with none,
-    None. A side whose readings never reach paper gives the line the whole reach on that side and
-    an infinite width, so it is passed over as too wide."""
+    None, unless ``mode.faint``: then a darkest reading that stands out from the paper (``dim``)
+    makes it a faint line, whose edges lie halfway between that reading and the paper. A side whose
+    readings never reach paper gives the line the whole reach on that side and an infinite width,
+    so it is passed over as too wide."""
     sc = mode.scale
     cut = sc.halfway(paper)
     if not sc.inkward(level, cut):
+        darkest = (t, level)
         for t2 in (t - mode.step / 2, t + mode.step / 2):
             l2 = read(t2)
             if l2 is not None and sc.inkward(l2, cut):
                 t, level = t2, l2
                 break
+            if l2 is not None and sc.inkward(l2, darkest[1]):
+                darkest = (t2, l2)
         else:
-            return None
+            if not (mode.faint and sc.dim(darkest[1], paper)):
+                return None
+            t, level = darkest
+            cut = (level + paper) / 2
     lo = edge(read, t, level, t - reach, paper, cut, halvings, mode)
     hi = edge(read, t, level, t + reach, paper, cut, halvings, mode)
     if lo is None or hi is None:

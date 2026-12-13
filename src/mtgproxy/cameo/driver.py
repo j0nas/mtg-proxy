@@ -506,9 +506,12 @@ def sensor_registered(s: Session, job: Job, log: SessionLog, flat: sensing.Flatn
     finally:
         lights_back(s, slot)
     if failed:
+        # check_marks words each line "<mark>, <what>: ..."
+        marks = list(dict.fromkeys(line.split(",", 1)[0] for line in failed))
+        names = " and ".join(sensing.mark_name(m) for m in marks)
         raise CutError(
-            "The marks don't read where the sensor found them. Nothing was cut.\n"
-            "Check the sheet lies flat and the marks are clean, then try again.",
+            f"The sensor found every mark, but a second look didn't confirm {names}. Nothing was cut.\n"
+            "Check it printed dark and the sheet lies flat there, then try again.",
             f"{found_them}; then "
             + "; ".join(failed)
             + "; cut-proxies --diagnose shows what the sensor sees "
@@ -966,12 +969,12 @@ def check_marks(
     """After the scan, every ``sensing.checks`` reading (or ``checks``) through the registered frame:
     what failed, one line each, or nothing when the print agrees with the frame; each reading goes
     into ``seen`` by (mark, what). A leg's centre line that isn't ink is read NUDGE either side, then,
-    still not ink, SIDE either side: it passes as a faint leg when its darkest reading beats the
-    paper on both sides by CONTRAST. Ink counts only on a mark whose blank paper read as paper before
-    the scan (``flat``): where paper reads like ink, so does every spot, and an ink reading proves
-    nothing. Every leg also has blank paper read either side of it (``sensing.leg_paper_offset``).
-    The readings are TB63's (``scale``) after the scan's frame, or ``reading.DebugSensor``'s a2
-    through a fit (``sensor_registered``), where a leg needs no faint-line fallback."""
+    still not ink, SIDE either side: it passes as a faint leg when its darkest reading stands out
+    from the paper on both sides (``faint_line``). Ink counts only on a mark whose blank paper read
+    as paper before the scan (``flat``): where paper reads like ink, so does every spot, and an ink
+    reading proves nothing. Every leg also has blank paper read either side of it
+    (``sensing.leg_paper_offset``). The readings are TB63's (``scale``) after the scan's frame, or
+    ``reading.DebugSensor``'s a2 through a fit (``sensor_registered``)."""
     failed = []
     local: dict[str, int] = {}  # the paper read beside each mark here, when ``flat`` has none on this scale
 
@@ -1002,14 +1005,11 @@ def check_marks(
                 if c.reads(nl, paper, scale) is True:
                     seen_as = True
                     break
-            if seen_as is not True and c.line and scale is sensing.TB63:
+            if seen_as is not True and c.line:
                 sides = [read(c.nudged(k * sensing.SIDE)) for k in (-1, 1)]
-                peak = max((v for v in (level, *nudged) if v is not None), default=None)
-                if (
-                    peak is not None
-                    and None not in sides
-                    and all(c.reads(v, paper) is False and peak - v >= sensing.CONTRAST for v in sides)
-                ):
+                got = [v for v in (level, *nudged) if v is not None]
+                peak = scale.inkiest(got) if got else None
+                if peak is not None and all(scale.faint_line(peak, v, paper) for v in sides):
                     seen_as = True
                     log.note(
                         f"check: {c.mark}, {c.what} reads faint ({peak}) against paper at {sides[0]}/{sides[1]}"

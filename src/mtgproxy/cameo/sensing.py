@@ -112,6 +112,15 @@ class Tb63:
         """The paper level to judge a dim ``level`` against: below it, so it stands out."""
         return min(paper, level - CONTRAST)
 
+    def inkiest(self, levels: list[int]) -> int:
+        """The reading most like ink."""
+        return max(levels)
+
+    def faint_line(self, peak: int, side: int | None, paper: int | None) -> bool:
+        """A leg that reads ``peak`` at its darkest still passes as a faint narrow line when blank
+        paper ``side`` SIDE mm off it reads as paper and ``peak`` beats it by CONTRAST."""
+        return side is not None and self.reads(side, paper) is False and peak - side >= CONTRAST
+
     def lifted(self, level: int | None, reference: int | None) -> bool:
         """Blank paper beside a mark that reads like ink: the sheet lifts there."""
         return not self.blank(level) or (level is not None and level > UNREADABLE)
@@ -133,6 +142,13 @@ A2_PAPER_FRACTION = 0.75  # paper: at least this fraction of the reference (blan
 # NOT validated on a lifted or wavy sheet: no a2 reading of one exists. On TB63 such a sheet read ink-like
 # on blank paper (the glossy film mirrors the light off the sensor), which on a2 should read low, so a
 # quiet point under A2_INK_FRACTION of the reference is taken as lifted, as the TB63 stop did.
+# Faint marks. On 2026-12-13 two laminated sheets read their top-right L's legs at 193-316 beside paper
+# at 316-450 (0.55-0.7 of it), and the square at 132-224, where the 17 sheets before read the legs at
+# 104-149 and the square at 68-107; the bottom-left L read as dark as ever. The legs never reach halfway
+# to full ink, so the survey pins a faint leg's edges halfway between its own darkest reading and the
+# paper (``survey.line``), and the check passes a leg whose darkest reading is under A2_FAINT of the
+# paper SIDE mm off it on both sides (``faint_line``). Those legs read 0.63-0.67 of that paper.
+A2_FAINT = 0.75
 
 
 class A2:
@@ -165,6 +181,15 @@ class A2:
 
     def paper_under(self, paper: int, level: int) -> int:
         return paper
+
+    def inkiest(self, levels: list[int]) -> int:
+        return min(levels)
+
+    def faint_line(self, peak: int, side: int | None, paper: int | None) -> bool:
+        """Blank paper ``side`` reads as blank (not the mat, not ink) and ``peak`` is under A2_FAINT
+        of it: judged against the paper right beside the leg, since that paper reads low where the
+        legs read faint (316-339 against 400-590 elsewhere on 2026-12-13)."""
+        return side is not None and self.blank(side) and peak < A2_FAINT * side
 
     def lifted(self, level: int | None, reference: int | None) -> bool:
         if level is None:

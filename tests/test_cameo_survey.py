@@ -301,9 +301,24 @@ class A2Mat(Mat):
                 self.g9 = (y / reading.G9_ALONG, x / reading.G9_ACROSS)
             elif text == "a2" and self.unlocked:
                 y, x = self.g9
-                lvl = self.level(x + reading.SENSOR_RIGHT, y)
-                a2 = round(580 - (lvl - PAPER) / (INK - PAPER) * 480)
+                a2 = self.a2(x + reading.SENSOR_RIGHT, y)
                 self.pending.append(f"{a2 if self.light else 2:5d}\x03".encode())
+
+    def a2(self, mx: float, my: float) -> int:
+        """What a2 reads at mat (x, y): paper 580, full ink 100."""
+        return round(580 - (self.level(mx, my) - PAPER) / (INK - PAPER) * 480)
+
+
+class FaintA2Mat(A2Mat):
+    """The top-right corner of 2026-12-13's laminated sheets: paper there read 316-450 and the L's legs
+    193-316 at their darkest (0.55-0.7 of the paper), the rest of the sheet as usual. Here: paper 430,
+    each leg 280 at its middle."""
+
+    def a2(self, mx: float, my: float) -> int:
+        px, py = self.page(mx, my)
+        if px > 180 and py < 40:
+            return round(430 - (self.level(mx, my) - PAPER) / (INK - PAPER) * 150)
+        return super().a2(mx, my)
 
 
 LAID = (3.6, 0.0)  # where the test sheet lies on the mat, about: the sensor can't reach left of 1.7 mm
@@ -368,6 +383,29 @@ def test_a_sheet_with_a_leg_missing_stops_in_plain_words():
         cut_by_sensor(mat)
     assert "found no top-right L's upright leg within" in e.value.detail
     assert not mat.drawn
+
+
+def test_a_faint_top_right_l_is_found_checked_and_cut_on_the_line():
+    mat = FaintA2Mat(at=LAID)
+    events = cut_by_sensor(mat)
+    (fit,) = [f for e, f in events if e == "sensor_fit"]
+    assert (fit["width"], fit["height"]) == (pytest.approx(203, abs=0.1), pytest.approx(279, abs=0.1))
+    faint = [m for e, f in events if e == "note" for m in [f.get("msg", "")] if "reads faint" in m]
+    assert faint and all(m.startswith("check: top-right") for m in faint)
+    landed(mat, 0.15)
+
+
+def test_a_faint_line_is_measured_from_its_own_darkest_reading_on_a2_only():
+    # a 1 mm leg reading 280 at its middle beside paper at 430: never halfway to full ink (265)
+    def read(t):
+        cover = max(0.0, min(1.0, (0.8 - abs(t)) / 0.6))
+        return round(430 - cover * 150)
+
+    got = survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, survey.A2_MODE)
+    assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
+    assert survey.LEG_WIDTH[0] <= got.width <= survey.LEG_WIDTH[1]
+    no_faint = replace(survey.A2_MODE, faint=False)
+    assert survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, no_faint) is None
 
 
 def test_the_sensor_mode_without_the_debug_sensor_says_so_before_reading_anything():
