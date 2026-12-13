@@ -10,6 +10,7 @@ SCM = ROOT / "silhouette-card-maker"  # vendored PDF engine (fork j0nas/silhouet
 DATA = ROOT / "data"
 DECKS = ROOT / "decks"
 CUT_OFFSET_FILE = DATA / "cut_offset.json"
+BLADE_FILE = DATA / "blade.json"  # the operator's saved changes to the cut presets (gitignored)
 DUPLEX_OFFSET_FILE = DATA / "offset_data.json"
 GAME = SCM / "game"
 SIDECAR_NAME = "run.json"

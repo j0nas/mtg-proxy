@@ -26,6 +26,17 @@ def proxies_root(tmp_path_factory, monkeypatch) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def blade_file(tmp_path_factory, monkeypatch) -> Path:
+    """Cuts take the built-in presets: the operator's saved blade settings (data/blade.json) stay out
+    of tests, which save their own to a fresh file."""
+    from mtgproxy import cutting
+
+    path = tmp_path_factory.mktemp("blade") / "blade.json"
+    monkeypatch.setattr(cutting, "BLADE_FILE", path)
+    return path
+
+
 @pytest.fixture
 def archidekt_json() -> dict:
     return json.loads((FIXTURES / "archidekt_deck.json").read_text())

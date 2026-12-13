@@ -3,14 +3,15 @@
 Enter on the first question cuts the default: this folder's run.json, else the newest run
 below it, or a plain A4 sheet (standard cards, the default layout) when there is none, with the
 sheet's preset (foil for a foil run, else laminate). "Choose…" asks
-which run, which preset and what to do (cut, only some slots, proof first, dry run, probe). The
-connection is never asked: Bluetooth LE unless ``--usb`` is given.
+which run, which preset and what to do (cut, only some slots, proof first, dry run, probe). "Blade
+settings…" changes a preset's force, speed, depth or passes for every cut after (``edit_blade``,
+saved in data/blade.json). The connection is never asked: Bluetooth LE unless ``--usb`` is given.
 
 After every cut at a terminal, however it was started, cut-proxies watches the mat: unloading
 it and loading the next sheet starts that sheet by itself (cli._await_next_sheet). Enter instead
 brings up ``after_cut``: the same job on a new sheet (without proof cuts once a first sheet
 passed them, unless asked), one more pass on this one, only some slots of this one again (after a
-cut that went wrong part way, the sheet reloaded), or done. ``after_error`` offers a retry
+cut that went wrong part way, the sheet reloaded), the blade settings, or done. ``after_error`` offers a retry
 when a job fails.
 """
 
@@ -22,7 +23,20 @@ from pathlib import Path
 import questionary
 from questionary import Choice
 
-from .cutting import PRESETS, SLOTS_HELP, parse_slots, preset_for
+from .cutting import (
+    BLADE_RANGES,
+    BUILT_IN,
+    SLOTS_HELP,
+    blade_changes,
+    blade_line,
+    parse_blade_value,
+    parse_slots,
+    preset_for,
+    presets,
+    reset_blade,
+    save_blade,
+    saved_blades,
+)
 from .layout import say_slots
 from .paths import SIDECAR_NAME
 from .sidecar import RunInfo
@@ -78,14 +92,21 @@ def ask(where: Path, via: str, run: Path | None = None) -> Picked | None:
     here = where / SIDECAR_NAME
     default = Picked(run or (here if here in runs else (runs[0] if runs else None)))
     sheet = describe(default.run) if default.run else PLAIN
-    first = _select(
-        "Cut:",
-        [
-            Choice(f"Cut {sheet} · {sheet_preset(default.run)} · {via}", "default"),
-            Choice("Choose run, preset, mode…", "choose"),
-            Choice("Quit", "quit"),
-        ],
-    )
+    own = sheet_preset(default.run)
+    while True:
+        changed = blade_changes(own)
+        first = _select(
+            "Cut:",
+            [
+                Choice(f"Cut {sheet} · {own}{' as saved' if changed else ''} · {via}", "default"),
+                Choice("Choose run, preset, mode…", "choose"),
+                Choice("Blade settings: force, speed, depth, passes…", "blade"),
+                Choice("Quit", "quit"),
+            ],
+        )
+        if first != "blade":
+            break
+        edit_blade(first=own)
     if first == "default":
         return default
     if first == "quit":
@@ -96,13 +117,7 @@ def ask(where: Path, via: str, run: Path | None = None) -> Picked | None:
     sheets = [*sheets, plain] if default.run else [plain, *sheets]
     run = _select("Sheet:", sheets)
     own = sheet_preset(Path(run) if run else None)
-    preset = _select(  # the sheet's own preset first, so Enter keeps it
-        "Preset:",
-        [
-            Choice(f"{n}: force {p.force} · speed {p.speed} · depth {p.depth} · {p.passes} pass(es)", n)
-            for n, p in sorted(PRESETS.items(), key=lambda kv: kv[0] != own)
-        ],
-    )
+    preset = _select("Preset:", preset_choices(own))  # the sheet's own preset first, so Enter keeps it
     mode = _select("Mode:", [Choice(title, key) for key, title in MODES.items()])
     slots = None
     if mode == "slots":
@@ -110,6 +125,65 @@ def ask(where: Path, via: str, run: Path | None = None) -> Picked | None:
         if slots is None:
             return None
     return Picked(Path(run) if run else None, preset, mode, slots)
+
+
+def preset_choices(first: str) -> list[Choice]:
+    """A choice per preset, ``first`` first, each with its blade as it now cuts."""
+    now = presets()
+    return [
+        Choice(f"{n}: {blade_line(p)}{' (saved)' if blade_changes(n) else ''}", n)
+        for n, p in sorted(now.items(), key=lambda kv: kv[0] != first)
+    ]
+
+
+def edit_blade(name: str | None = None, first: str = "laminate") -> None:
+    """Change a preset's force, speed, depth or passes until "done", each change saved at once for
+    every cut after (cutting.save_blade). ``name`` None asks which preset, ``first`` first."""
+    if name is None:
+        name = _select("Blade settings of which preset?", [*preset_choices(first), Choice("back", "")])
+        if not name:
+            return
+    while True:
+        p, built = presets()[name], BUILT_IN[name]
+        saved = saved_blades().get(name)
+        choices = [
+            Choice(
+                f"{k} {getattr(p, k)}"
+                + ("" if getattr(p, k) == getattr(built, k) else f" (built-in {getattr(built, k)})"),
+                k,
+            )
+            for k in BLADE_RANGES
+        ]
+        if saved:
+            choices.append(Choice(f"back to the built-in {blade_line(built)} (a new blade)", "reset"))
+        choices.append(Choice("done", "done"))
+        what = _select(
+            f"{name} blade, {blade_line(p)}{f' (saved {saved["saved"]})' if saved else ', as built in'}:",
+            choices,
+        )
+        if what == "done":
+            return
+        if what == "reset":
+            reset_blade(name)
+            continue
+        now = getattr(p, what)
+        lo, hi = BLADE_RANGES[what]
+
+        def check(text: str, what=what, now=now) -> bool | str:
+            if not text.strip():
+                return True
+            try:
+                parse_blade_value(what, text, now)
+            except ValueError as e:
+                return str(e)
+            return True
+
+        text = questionary.text(
+            f"{what.capitalize()}, now {now} ({lo}-{hi}): a number, or +1 / -1; empty keeps it:",
+            validate=check,
+        ).unsafe_ask()
+        if text.strip():
+            save_blade(name, **{what: parse_blade_value(what, text, now)})
 
 
 def say(slots: tuple[int, ...] | None) -> str | None:
@@ -138,8 +212,8 @@ def ask_slots() -> tuple[int, ...] | None:
 def after_cut(sheet: int, proof: bool = False, slots: bool = True) -> str:
     """What's next: "next" (same job, new sheet), "pass" (one more pass on this sheet), "slots"
     (some of this sheet's cards again, at full passes: ``slots`` False leaves it out, for an --svg
-    sheet) or "done". A proofed job's next sheet skips the proof cuts; "next-proof" asks for them
-    again."""
+    sheet), "blade" (the blade settings, then this menu again) or "done". A proofed job's next sheet
+    skips the proof cuts; "next-proof" asks for them again."""
     nxt = "next sheet: it's loaded, cut it now, same job"
     choices = [Choice(f"{nxt}, no proof cuts" if proof else nxt, "next")]
     if proof:
@@ -154,6 +228,7 @@ def after_cut(sheet: int, proof: bool = False, slots: bool = True) -> str:
                 if slots
                 else []
             ),
+            Choice("blade settings: more force for a dull blade, saved for later cuts too…", "blade"),
             Choice("done", "done"),
         ],
     )

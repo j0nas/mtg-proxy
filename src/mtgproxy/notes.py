@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from .cutting import PRESETS
+from .cutting import presets
 from .paths import NOTES_NAME
 
 
@@ -43,7 +43,7 @@ MAT = """\
 
 
 def render_foil(c: NotesContext) -> str:
-    foil = PRESETS["foil"]
+    foil = presets()["foil"]
     faces = (
         f"\n   {c.dfc_count} double-faced card(s): each face is its own sticker, one for each side of the common."
         if c.dfc_count
@@ -70,7 +70,8 @@ Generated: {c.today} | 3x3 on A4 | registration: 3-mark | cards: {c.cards} | hol
    square's edge at this same blade. To look at it, lift the lid if you can; if you unload the mat
    to peel the square, the run stops there (the sheet no longer lies where its marks were read),
    and a rerun without the proof registers it again. Square peels off cleanly, backing whole: `y`.
-   Film torn or not cut through: `q`, then `--force 8` or more.
+   Film torn or not cut through: `q`, then `--force {foil.force + 1}` or more ("Blade settings…" in the
+   cut menu keeps it for every sheet after).
 
 ## Finish
 Peel each card and line it up with a bulk common's edges before pressing it down.
@@ -106,7 +107,8 @@ def render(c: NotesContext) -> str:
             f"\n   - {c.dfc_count} double-faced card(s): both faces are in the main PDF as separate single-sided"
             "\n     cards (--split-faces). Rerun without it for one physical double-sided card."
         )
-    lam, paper = PRESETS["laminate"], PRESETS["paper"]
+    now = presets()
+    lam, paper = now["laminate"], now["paper"]
     return f"""# {c.name} — print & cut checklist
 
 Generated: {c.today} | 3x3 on A4 | registration: 3-mark | cards: {c.cards}{dfc_note}

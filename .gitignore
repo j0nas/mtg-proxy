@@ -11,3 +11,5 @@ output/
 # your decklists (build output goes to ~/Desktop/proxies, see paths.out_root)
 decks/
 .DS_Store
+# the cut presets' blade settings as the operator saved them (mtg-proxy blade): this Cameo's blade
+data/blade.json

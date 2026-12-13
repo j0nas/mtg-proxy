@@ -41,6 +41,7 @@ src/mtgproxy/          engine.py (in-process engine), build.py (pipeline), decks
                        local.py (--images), fill.py (--fill),
                        layout.py (the sheet layout, cut SVG), cutting.py (mtg-proxy cut), cameo/ (the Cameo driver)
 data/cut_offset.json   the machine's cut offset in mm, applied to every cut
+data/blade.json        the presets' blade settings as saved (mtg-proxy blade), gitignored
 data/offset_data.json  printer duplex offset, applied to the duplex PDF
 silhouette-card-maker/ the vendored engine clone, gitignored, made by setup.sh
 ```
@@ -446,6 +447,15 @@ Settings, AutoBlade only (the Kraft blade can't turn the 3 mm corners):
 
 A run's `run.json` picks the preset when `--preset` isn't given: `foil` for a `--foil` run,
 `laminate` for everything else. Explicit flags override the preset.
+
+A blade dulls, and a dull one wants more force. "Blade settings…" in the cut menu, and in the menu
+Enter brings up after each sheet, changes a preset's force, speed, depth or passes: type a number
+or a change (`+1`, `-1`). From the shell, `mtg-proxy blade laminate --force +1` does the same, and a
+bare `mtg-proxy blade` lists the presets as they cut now. The change is saved at once in
+`data/blade.json` (this Mac's, gitignored) and every cut after takes it, the rest of the batch
+included, until `mtg-proxy blade laminate --reset` or "back to the built-in" in the menu, for a new
+blade. While one applies, the job line says `laminate blade as saved` with its numbers. A flag
+given to `cut` still wins over it.
 
 An `--svg` can mark lines to score: a path stroked `#00ff00` (its own stroke or its group's, in
 any spelling of the colour, `#0f0` or `lime` too) is cut in one pass with a light blade, meant to

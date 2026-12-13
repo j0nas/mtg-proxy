@@ -3,18 +3,20 @@
 Every sheet has 3-mark registration (the square top-left, L marks top-right and bottom-left),
 scanned with TB123. The mark frame comes from the same layouts.json that placed the marks in the
 PDF, and the blade settings come from a preset (laminate, plain paper or foil), the sheet's by default
-(``preset_for``), each overridable by a plain flag.
+(``preset_for``), each overridable by a plain flag. The operator's saved changes to a preset (a duller
+blade wants more force) live in data/blade.json and apply on top of the built-in ones (``presets``).
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import freshness, layout, tell
-from .paths import CUT_OFFSET_FILE, ROOT
+from .paths import BLADE_FILE, CUT_OFFSET_FILE, ROOT
 
 
 class CutError(Exception):
@@ -41,7 +43,8 @@ class Preset:
     proof_cross: bool = True
 
 
-PRESETS = {
+# The presets as built in; cuts take ``presets()``, these with the operator's saved changes on top.
+BUILT_IN = {
     # Jonas's proven proxy preset: 130 gsm glossy in 80 µm pouches, and the laminated deck box. Depth 5
     # cut four laminated 3x3 sheets cleanly in a row, where depth 4 left spots attached (2026-10-25).
     "laminate": Preset(force=20, speed=25, depth=5, passes=3),
@@ -57,6 +60,106 @@ PRESETS = {
     # this same blade, so a sheet's proof shows whether the film peels and leaves the backing whole.
     "foil": Preset(force=7, speed=13, depth=2, passes=1, proof_at_job_blade=True, proof_cross=False),
 }
+
+# What the operator can change in a preset (cutmenu.edit_blade, `mtg-proxy blade`), each in the Alpha's
+# range as `cut`'s own flags take it.
+BLADE_RANGES = {"force": (1, 40), "speed": (1, 30), "depth": (0, 10), "passes": (1, 8)}
+
+
+def saved_blades() -> dict[str, dict]:
+    """data/blade.json: the operator's changes per preset, each with the day it was saved,
+    ``{"laminate": {"force": 21, "saved": "2026-12-13"}}``. Values out of range are left out, and an
+    unreadable file counts as empty."""
+    try:
+        raw = json.loads(BLADE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, dict] = {}
+    for name, values in raw.items() if isinstance(raw, dict) else []:
+        if name not in BUILT_IN or not isinstance(values, dict):
+            continue
+        kept = {
+            k: v
+            for k, v in values.items()
+            if k in BLADE_RANGES and type(v) is int and BLADE_RANGES[k][0] <= v <= BLADE_RANGES[k][1]
+        }
+        if kept:
+            out[name] = {**kept, "saved": str(values.get("saved", "?"))}
+    return out
+
+
+def presets() -> dict[str, Preset]:
+    """The presets as cuts use them: the built-in ones with the saved changes (data/blade.json) on top."""
+    saved = saved_blades()
+    return {
+        n: replace(p, **{k: v for k, v in saved.get(n, {}).items() if k in BLADE_RANGES})
+        for n, p in BUILT_IN.items()
+    }
+
+
+def save_blade(name: str, **values: int) -> Preset:
+    """Save ``values`` (force, speed, depth, passes) for preset ``name`` from now on; a value equal to
+    the built-in one drops out of the file. Returns the preset as it now cuts."""
+    for k, v in values.items():
+        lo, hi = BLADE_RANGES[k]
+        if not lo <= v <= hi:
+            raise ValueError(f"{k} {v} is outside the Cameo's {lo}-{hi}")
+    saved = saved_blades()
+    built = BUILT_IN[name]
+    mine = {k: v for k, v in {**saved.get(name, {}), **values}.items() if k in BLADE_RANGES}
+    mine = {k: v for k, v in mine.items() if v != getattr(built, k)}
+    if mine:
+        saved[name] = {**mine, "saved": datetime.date.today().isoformat()}
+    else:
+        saved.pop(name, None)
+    _write_blades(saved)
+    return presets()[name]
+
+
+def reset_blade(name: str) -> Preset:
+    """Preset ``name`` back to its built-in settings (a new blade)."""
+    saved = saved_blades()
+    saved.pop(name, None)
+    _write_blades(saved)
+    return BUILT_IN[name]
+
+
+def _write_blades(saved: dict[str, dict]) -> None:
+    if not saved:
+        BLADE_FILE.unlink(missing_ok=True)
+        return
+    BLADE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    BLADE_FILE.write_text(json.dumps(saved, indent=2) + "\n")
+
+
+def parse_blade_value(key: str, text: str, now: int) -> int:
+    """A new ``key`` (force, speed, depth or passes) as typed: a number, or +N / -N from ``now``."""
+    lo, hi = BLADE_RANGES[key]
+    text = text.strip()
+    try:
+        value = now + int(text) if text.startswith(("+", "-")) else int(text)
+    except ValueError:
+        raise ValueError(f"{key} wants a number ({lo}-{hi}) or +1 / -1, got {text!r}") from None
+    if not lo <= value <= hi:
+        raise ValueError(f"{key} {value} is outside the Cameo's {lo}-{hi}")
+    return value
+
+
+def blade_line(p: Preset) -> str:
+    """'force 21 · speed 25 · depth 5 · 3 passes'."""
+    return f"force {p.force} · speed {p.speed} · depth {p.depth} · {p.passes} pass{'' if p.passes == 1 else 'es'}"
+
+
+def blade_changes(name: str) -> str | None:
+    """What the saved settings change in preset ``name``: 'force 21 (built-in 20), saved 2026-12-13';
+    None when it cuts as built in."""
+    saved = saved_blades().get(name)
+    if not saved:
+        return None
+    built = BUILT_IN[name]
+    changed = ", ".join(f"{k} {saved[k]} (built-in {getattr(built, k)})" for k in BLADE_RANGES if k in saved)
+    return f"{changed}, saved {saved['saved']}"
+
 
 # The sheet's paper (run.json) -> its preset when --preset isn't given.
 PRESET_FOR_PAPER = {"holo": "foil"}
@@ -95,10 +198,10 @@ SCORE_DEPTH = 3
 
 @dataclass
 class CutOptions:
-    force: int = PRESETS["laminate"].force
-    speed: int = PRESETS["laminate"].speed
-    depth: int = PRESETS["laminate"].depth
-    passes: int = PRESETS["laminate"].passes
+    force: int = BUILT_IN["laminate"].force
+    speed: int = BUILT_IN["laminate"].speed
+    depth: int = BUILT_IN["laminate"].depth
+    passes: int = BUILT_IN["laminate"].passes
     x_off: float | None = None  # None = data/cut_offset.json
     y_off: float | None = None
     connection: str = "ble"  # ble | usb
@@ -483,10 +586,16 @@ def headline(o: CutOptions, name: str, what: str, scored: bool) -> str:
     if o.probe or o.sense or o.diagnose:
         mode = "Probing" if o.probe else "Sensing" if o.sense else "Diagnosing"
         return f"{mode} {name}: the marks are read, nothing is cut"
+    at = f"force {o.force}, speed {o.speed}, depth {o.depth}"
     preset = next(
-        (n for n, p in PRESETS.items() if (p.force, p.speed, p.depth) == (o.force, o.speed, o.depth)), None
+        (n for n, p in presets().items() if (p.force, p.speed, p.depth) == (o.force, o.speed, o.depth)), None
     )
-    blade = f"{preset} blade" if preset else f"blade at force {o.force}, speed {o.speed}, depth {o.depth}"
+    if preset is None:
+        blade = f"blade at {at}"
+    else:
+        b = BUILT_IN[preset]
+        built = (b.force, b.speed, b.depth) == (o.force, o.speed, o.depth)
+        blade = f"{preset} blade" if built else f"{preset} blade as saved, {at}"
     passes = "1 pass" if o.passes == 1 else f"{o.passes} passes"
     extra = (", pass by pass" if o.pass_by_pass else "") + (", folds scored first" if scored else "")
     job = f"{name}: {what}" if o.dry_run else f"{name}, sheet {o.sheet}: {what}"

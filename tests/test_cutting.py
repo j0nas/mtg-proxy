@@ -1,5 +1,6 @@
 """cut-proxies' options: the mark frame, the stored offset, the blade presets, and the menu."""
 
+import datetime
 import json
 import re
 from dataclasses import replace
@@ -883,3 +884,101 @@ def test_an_svg_sheets_menu_offers_no_slots(monkeypatch, tmp_path):
     svg.write_text(BOX_SVG)
     cut_jobs(monkeypatch, "--svg", str(svg), "--reg-inset", "5", "--preset", "paper")
     assert not any("only some slots" in t for t in asked[0][1])
+
+
+# --- saved blade settings ---------------------------------------------------------
+def test_a_saved_force_cuts_every_sheet_after_and_a_flag_still_wins(monkeypatch, tmp_path, blade_file):
+    monkeypatch.chdir(tmp_path)
+    assert cutting.save_blade("laminate", force=21).force == 21
+    saved = json.loads(blade_file.read_text())["laminate"]
+    assert saved["force"] == 21 and saved["saved"]  # the day it was saved, for the menu
+    o = cut_options(monkeypatch)
+    assert (o.force, o.speed, o.depth, o.passes) == (21, 25, 5, 3)
+    assert cut_options(monkeypatch, "--force", "18").force == 18
+    assert cut_options(monkeypatch, "--preset", "paper").force == 10  # the other presets as built in
+
+
+def test_a_value_back_at_the_built_in_drops_out_and_reset_clears_the_preset(blade_file):
+    cutting.save_blade("laminate", force=21, depth=6)
+    cutting.save_blade("laminate", force=20)
+    assert set(json.loads(blade_file.read_text())["laminate"]) == {"depth", "saved"}
+    cutting.reset_blade("laminate")
+    assert not blade_file.exists() and cutting.presets() == cutting.BUILT_IN
+
+
+def test_out_of_range_or_unreadable_saved_values_are_left_out(blade_file):
+    blade_file.write_text(json.dumps({"laminate": {"force": 99, "depth": 6}, "cardstock": {"force": 30}}))
+    assert cutting.presets()["laminate"] == replace(cutting.BUILT_IN["laminate"], depth=6)
+    blade_file.write_text("garbage")
+    assert cutting.presets() == cutting.BUILT_IN
+    with pytest.raises(ValueError, match="outside"):
+        cutting.save_blade("laminate", force=41)
+
+
+def test_a_blade_value_is_a_number_or_a_change():
+    assert cutting.parse_blade_value("force", "+1", 20) == 21
+    assert cutting.parse_blade_value("force", " -2 ", 20) == 18
+    assert cutting.parse_blade_value("force", "24", 20) == 24
+    for bad in ("x", "+30", "0", ""):
+        with pytest.raises(ValueError):
+            cutting.parse_blade_value("force", bad, 20)
+
+
+def test_the_headline_says_a_saved_blade_with_its_numbers():
+    cutting.save_blade("laminate", force=21)
+    o = cutting.CutOptions(force=21, dry_run=True)
+    assert "laminate blade as saved, force 21, speed 25, depth 5" in cutting.headline(
+        o, "t", "9 cards", False
+    )
+    o = cutting.CutOptions(force=20, dry_run=True)
+    assert ", blade at force 20, speed 25, depth 5" in cutting.headline(o, "t", "9 cards", False)
+
+
+def test_the_blade_command_saves_a_change_and_shows_it(blade_file):
+    result = CliRunner().invoke(cli.app, ["blade", "laminate", "--force", "+1"])
+    assert result.exit_code == 0, result.output
+    assert (
+        "laminate: force 21 · speed 25 · depth 5 · 3 passes  (force 21 (built-in 20), saved " in result.output
+    )
+    result = CliRunner().invoke(cli.app, ["blade", "foil", "--force", "-1"])
+    assert result.exit_code == 0 and cutting.presets()["foil"].force == 6
+    result = CliRunner().invoke(cli.app, ["blade", "laminate", "--reset"])
+    assert result.exit_code == 0 and cutting.presets()["laminate"].force == 20
+    result = CliRunner().invoke(cli.app, ["blade", "laminate", "--force", "50"])
+    assert result.exit_code == 1 and "outside the Cameo's 1-40" in result.output
+
+
+def test_the_menus_blade_settings_save_a_change_before_the_cut(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    write_run(tmp_path, "mydeck")
+    asked = menu(monkeypatch, "blade", "laminate", "force", "done", "default", "done")
+    answer_text(monkeypatch, "+1")
+    o = cut_options(monkeypatch)
+    assert [m for m, _ in asked][:4] == [
+        "Cut:", "Blade settings of which preset?", "laminate blade, force 20 · speed 25 · depth 5 · 3 passes, as built in:",
+        f"laminate blade, force 21 · speed 25 · depth 5 · 3 passes (saved {datetime.date.today()}):",
+    ]  # fmt: skip
+    assert asked[4][1][0] == "Cut mydeck: 9 cards · laminate as saved · Bluetooth"
+    assert o.force == 21
+
+
+def test_more_force_after_a_sheet_cuts_the_extra_pass_and_the_next_sheet_with_it(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    menu(monkeypatch, "blade", "force", "done", "pass", "next", "done")
+    texts = answer_text(monkeypatch, "+1")
+    jobs, out = cut_jobs(monkeypatch, "--preset", "laminate")
+    message, validate = texts[0]
+    assert message == "Force, now 20 (1-40): a number, or +1 / -1; empty keeps it:"
+    assert validate("+21") == "force 41 is outside the Cameo's 1-40" and validate("+1") is True
+    assert [(j.force, j.passes) for j in jobs] == [(20, 3), (21, 1), (21, 3)]
+    assert "This job cuts at force 21 · speed 25 · depth 5 · 3 passes from here" in out
+    assert cutting.presets()["laminate"].force == 21  # and every cut after this one
+
+
+def test_a_force_given_as_a_flag_holds_when_the_preset_changes_between_sheets(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    menu(monkeypatch, "blade", "depth", "done", "next", "done")
+    answer_text(monkeypatch, "6")
+    jobs, out = cut_jobs(monkeypatch, "--force", "18")
+    assert [(j.force, j.depth) for j in jobs] == [(18, 5), (18, 6)]
+    assert "--force as given" in out

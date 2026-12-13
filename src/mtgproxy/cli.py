@@ -613,8 +613,8 @@ def cut(
     if scan:
         raise typer.Exit(cutting.ble_scan())
     _fresh(allow_stale)
-    if preset is not None and preset not in cutting.PRESETS:
-        fail(f"--preset must be one of {', '.join(cutting.PRESETS)}, got {preset!r}")
+    if preset is not None and preset not in cutting.BUILT_IN:
+        fail(f"--preset must be one of {', '.join(cutting.BUILT_IN)}, got {preset!r}")
     plain = False
     if _cut_menu_wanted(ctx):
         here = Path.cwd()
@@ -705,14 +705,23 @@ def cut_flow(
         preset = cutting.preset_for(info.paper if info else None)
         if info and info.paper:
             tell.detail(f"preset {preset}, for the sheet's {info.paper} paper")
-    blade = cutting.PRESETS[preset]
-    force, speed, depth = (blade.force if force is None else force, blade.speed if speed is None else speed,
-                           blade.depth if depth is None else depth)  # fmt: skip
+    given = (force, speed, depth, passes)
+
+    def blade_of() -> dict:
+        """The job's blade: the preset as it now cuts (with the saved changes), the flags given over it.
+        Asked again after the operator changes the blade between sheets."""
+        b = cutting.presets()[preset]
+        f, s, d, p = (
+            b_v if g is None else g
+            for b_v, g in zip((b.force, b.speed, b.depth, b.passes), given, strict=True)
+        )
+        at_job = (f, s, d) if b.proof_at_job_blade else None
+        return {"force": f, "speed": s, "depth": d, "passes": p,
+                "proof_blade": parse_blade(proof_blade) if proof_blade else at_job}  # fmt: skip
+
+    blade = cutting.presets()[preset]
     o = cutting.CutOptions(
-        force=force,
-        speed=speed,
-        depth=depth,
-        passes=blade.passes if passes is None else passes,
+        **blade_of(),
         pass_by_pass=pass_by_pass,
         scores=not no_scores, score_force=score_force, score_speed=score_speed, score_depth=score_depth,
         x_off=x_off, y_off=y_off,
@@ -723,8 +732,6 @@ def cut_flow(
         probe=probe, sense=sense, diagnose=diagnose, check=not no_check, register=register or ("scan" if no_check else "sensor"), proof=proof, scan_starts=[parse_start(v) for v in scan_start or []] or None,
         proof_targets=[parse_target(v) for v in proof_target] if proof_target else None,
         proof_target_size=proof_target_size, proof_from=proof_from,
-        proof_blade=parse_blade(proof_blade) if proof_blade
-        else (force, speed, depth) if blade.proof_at_job_blade else None,
         proof_cross=blade.proof_cross if proof_cross is None else proof_cross,
         paper_at=parse_paper_at(paper_at) if paper_at is not None else default_paper_at(preset),
         printed_marks=info.marks if info else None,
@@ -753,7 +760,14 @@ def cut_flow(
         if not _at_terminal():
             break
         then = _await_next_sheet(o, sheet)
-        if then == "menu":
+        while then in ("menu", "blade"):
+            if then == "blade":
+                cutmenu.edit_blade(preset)
+                job = replace(job, **blade_of())
+                now = cutting.Preset(job.force, job.speed, job.depth, job.passes)
+                held = [f"--{k}" for k, g in zip(cutting.BLADE_RANGES, given, strict=True) if g is not None]
+                tell.line(f"This job cuts at {cutting.blade_line(now)} from here"
+                          + (f", {' '.join(held)} as given" if held else ""))  # fmt: skip
             then = cutmenu.after_cut(sheet, proof=job.proof, slots=job.svg is None)
         if then in ("next", "next-proof") and o.slots is not None:
             tell.line(
@@ -919,6 +933,56 @@ def offset(ctx: typer.Context) -> None:
         DUPLEX_OFFSET_FILE.parent.mkdir(exist_ok=True)
         shutil.copyfile(src, DUPLEX_OFFSET_FILE)
         typer.echo(f"offset saved to {DUPLEX_OFFSET_FILE} — commit it.")
+
+
+BladeValue = Annotated[str | None, typer.Option(metavar="N|+N|-N", help="a number, or a change: +1, -1")]
+
+
+@app.command(
+    help=(
+        "The cut presets' blade settings: as built in, and the changes saved in data/blade.json that every "
+        "cut takes after (a duller blade wants more force). `blade laminate --force +1` saves one; "
+        "`blade laminate --reset` goes back to the built-in (a new blade). Bare at a terminal, asks."
+    )
+)
+def blade(
+    preset: Annotated[str | None, typer.Argument(help="laminate, paper or foil")] = None,
+    force: BladeValue = None,
+    speed: BladeValue = None,
+    depth: BladeValue = None,
+    passes: BladeValue = None,
+    reset: Annotated[bool, typer.Option("--reset", help="back to the built-in settings")] = False,
+) -> None:
+    if preset is not None and preset not in cutting.BUILT_IN:
+        fail(f"the preset must be one of {', '.join(cutting.BUILT_IN)}, got {preset!r}")
+    values = {
+        k: v
+        for k, v in zip(cutting.BLADE_RANGES, (force, speed, depth, passes), strict=True)
+        if v is not None
+    }
+    if (values or reset) and preset is None:
+        fail("name the preset to change: mtg-proxy blade laminate --force +1")
+    if values and reset:
+        fail("--reset or new values, not both")
+    if reset:
+        cutting.reset_blade(preset)
+    elif values:
+        now = cutting.presets()[preset]
+        try:
+            cutting.save_blade(
+                preset, **{k: cutting.parse_blade_value(k, v, getattr(now, k)) for k, v in values.items()}
+            )
+        except ValueError as e:
+            fail(str(e))
+    elif _at_terminal():
+        try:
+            cutmenu.edit_blade(preset)
+        except KeyboardInterrupt:
+            raise typer.Exit(130) from None
+    for name, p in cutting.presets().items():
+        if preset in (None, name):
+            changed = cutting.blade_changes(name)
+            typer.echo(f"{name}: {cutting.blade_line(p)}" + (f"  ({changed})" if changed else ""))
 
 
 @app.command(help="Persistent Scryfall image cache: show stats, or --clear it.")
