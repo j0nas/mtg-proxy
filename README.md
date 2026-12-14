@@ -12,14 +12,15 @@ cards cost and why the stack looks like this is written up at
 
 Run `mtg-proxy` bare at a terminal and it walks through the whole flow: make sheets from a deck URL
 or decklist, print them on the PC, cut them on the Cameo. Each step hands the run to the next (after
-a build it asks about printing, after a print about cutting), and the menu also requeues miscuts,
-builds the backlog sheet, puts several runs' double-faced cards on one duplex sheet and shows cut
-notes. Ctrl-C leaves. The subcommands below do the same
+a build it asks about printing, after a print about cutting), and the menu also cuts the paper deck
+boxes the deck box workbench handed over, requeues miscuts, builds the backlog sheet, puts several
+runs' double-faced cards on one duplex sheet and shows cut notes. Ctrl-C leaves. The subcommands below do the same
 jobs one at a time, for scripts and power use; piped, a bare `mtg-proxy` prints the help.
 
 ```
 mtg-proxy make      decklist -> ~/Desktop/proxies/<deck>/{<deck>.pdf, <deck>-duplex.pdf?, CUT-NOTES.md, run.json}
 mtg-proxy cut       cut a printed sheet on the Cameo; asks the paper (scripts: run.json or flags)
+mtg-proxy deckbox   the paper deck box: take a printed sheet over (add), cut it (cut), list them
 mtg-proxy redo      queue miscuts / a skipped page of a run for reprinting (BACKLOG.txt)
 mtg-proxy backlog   show the queue, `backlog build` prints it as one sheet, `backlog drop` edits it
 mtg-proxy duplex    the double-faced cards of several runs as one run with one duplex sheet
@@ -39,7 +40,8 @@ they use instead. `--run` takes a run's folder name: `mtg-proxy cut --run mydeck
 ```
 src/mtgproxy/          engine.py (in-process engine), build.py (pipeline), decks.py (Moxfield/Archidekt/edh.land),
                        local.py (--images), fill.py (--fill),
-                       layout.py (the sheet layout, cut SVG), cutting.py (mtg-proxy cut), cameo/ (the Cameo driver)
+                       layout.py (the sheet layout, cut SVG), cutting.py (mtg-proxy cut), cameo/ (the Cameo driver),
+                       deckbox.py (the paper deck box's sheets and cuts, docs/deck-box.md)
 data/cut_offset.json   the machine's cut offset in mm, applied to every cut
 data/blade.json        the presets' blade settings as saved (mtg-proxy blade), gitignored
 data/offset_data.json  printer duplex offset, applied to the duplex PDF
@@ -459,9 +461,14 @@ Settings, AutoBlade only (the Kraft blade can't turn the 3 mm corners):
 | `laminate` (default): 130–135 gsm glossy in 80 µm pouches | 20 | 25 | 5 | 3 |
 | `paper`: plain copier paper, cut through | 10 | 5 | 1 | 1 |
 | `foil`: holographic sticker paper, kiss-cut (see Foils) | 7 | 13 | 2 | 1 |
+| `box`: the paper deck box, 220 gsm in an 80 µm pouch (docs/deck-box.md) | 33 | 4 | 6 | 4 |
+| `window`: a deck box's window, on the bare 220 gsm print | 33 | 4 | 3 | 2 |
 
 Cut from a script, a run's `run.json` picks the preset when `--preset` isn't given: `foil` for a
-`--foil` run, `laminate` for everything else. Explicit flags override the preset.
+`--foil` run, `laminate` for everything else. Explicit flags override the preset. `box` and
+`window` cut no 3x3, so the cut menu's paper question leaves them out: `mtg-proxy deckbox cut` and
+the wizard's "Cut a deck box" pick them, and work out the box's blade for another paper or pouch
+from `box` as it cuts now.
 
 A blade dulls, and a dull one wants more force. "Blade settings" in the `mtg-proxy` menu, also in
 the cut menu and in the menu Enter brings up after each sheet, changes a preset's force, speed, depth or passes: type a number
@@ -470,17 +477,18 @@ bare `mtg-proxy blade` lists the presets as they cut now. The change is saved at
 `data/blade.json` (this Mac's, gitignored) and every cut after takes it, the rest of the batch
 included, until `mtg-proxy blade laminate --reset` or "back to the built-in" in the menu, for a new
 blade. While one applies, the job line says `laminate blade as saved` with its numbers. A flag
-given to `cut` still wins over it.
+given to `cut` still wins over it. The deck box's `box` and `window` presets are in the same menu
+(`mtg-proxy blade box --depth +1`), so a dull blade is handled the same way for both kinds of sheet.
 
 An `--svg` can mark lines to score: a path stroked `#00ff00` (its own stroke or its group's, in
 any spelling of the colour, `#0f0` or `lime` too) is cut in one pass with a light blade, meant to
 mark a laminated sheet's top film along a fold and leave the sheet whole. Every other stroke is cut
 through. After the scan and any proof cuts, every scored line is cut once with `--score-force`
 (default 15), `--score-speed` (default the cut's speed) and `--score-depth` (default 3); then the
-blade is set back to the job's, in the same cutting area, and everything else is cut. The default is
-a guess that hasn't been on the machine: the 220 gsm paper deck box in an 80 µm pouch cuts through
-at force 33, depth 6 and 3 passes, and at force 20 even depth 9 stopped short in 3 passes, so one
-pass at force 15 should stay well inside the sheet. A score blade at least as heavy as the cut's in
+blade is set back to the job's, in the same cutting area, and everything else is cut. The default
+is the deck box's: on Orah's and Rocco's 220 gsm boxes in 80 µm pouches (2026-10-26), force 15 and
+depth 3 cut the fold dashes through the top film and left the sheet whole (the deck box scores at
+speed 10). A score blade at least as heavy as the cut's in
 both force and depth is refused, since its one pass would go as deep as a pass of the cut; with
 `--preset paper` that means giving a lighter score. An SVG without scored lines cuts as it always
 has, and so does every proxy sheet. `--no-scores` leaves the scored lines uncut, for another pass on
@@ -732,8 +740,8 @@ and crosses it with an X corner to corner after the scan, in one light pass at f
 changes it), then sets the job's own blade again and waits. The targets are 3 mm filled black
 squares printed with the marks, inside the mark frame and clear of the marks and the job: four on
 every sheet the engine prints (see Sheet layout), or one `--proof-target X,Y` for each on a sheet
-it didn't, such as the paper deck box (their centres in page mm, `--proof-target-size` if they
-aren't 3 mm). Lift the lid and look at the target. The groove along the edge is hard to see on its
+it didn't (their centres in page mm, `--proof-target-size` if they aren't 3 mm); `mtg-proxy deckbox
+cut` passes a deck box sheet's from its sheet.json, and keeps count of those cut there. Lift the lid and look at the target. The groove along the edge is hard to see on its
 own; the X's, across the black, shows as light lines. Registered right, the cut runs along the edge
 of the black all round and the X's arms end in its corners. Registered off, white shows between the black and the cut on one side and the
 cut runs inside the black on the other; the width of the white is the error, its side the
@@ -778,8 +786,9 @@ everything is measured from the top-left mark, so the cut itself is the same.
 
 A laminated sheet can also lie with its whole pouch on the mat's tacky area, the pouch's corner on
 the grid's: a pouch margin left on the untacky border lifts, and the scan misreads the marks beside
-it. The deck box lays its sheets this way and passes its own `--paper-at` (formeriet's `job.ts`):
-where its cut logs found them, 5.5 mm right and 2.75 mm down.
+it. The deck box lays its sheets this way, and `mtg-proxy deckbox cut` (and `--preset box`) expects
+the paper where the cut logs found such sheets, 5.5 mm right and 2.75 mm down (`deckbox.paper_at`,
+docs/deck-box.md).
 
 Finish: cut cards can delaminate at the edges. Run them through the laminator again. Cloudy
 lamination is too cold (run 80 µm pouches on the 5 mil setting); wavy cards are too hot.

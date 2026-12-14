@@ -35,7 +35,9 @@ count included, before it asks.
 **Make artifacts carry their contract, and check it where they meet.** A sheet's run.json now
 records the code that built it and the marks it printed, and `cut-proxies` refuses a sheet whose
 marks differ from its own layout's. A sheet cut without its run.json carries no such check, so the
-freshness check before every build and cut is the first line.
+freshness check before every build and cut is the first line. The contract says what the artifact
+is, and the program that processes it decides how: a deck box sheet comes over with its cut files,
+marks and proof targets, and nothing about its blade (2026-12-14).
 
 **A source's label is a claim about the thing; check it against the thing before building on it.**
 Scryfall labels each image's quality, and a check built on that label flagged 12 backs of a sheet
@@ -98,6 +100,52 @@ fainter failed ten times in a row although the sensor was over every mark (2026-
 mark against what its own sheet reads beside it, and hold the check after a fit to the same standard
 the search used to find the marks: a check stricter than the search refuses fits the search got
 right. A fallback added to one sensor path belongs on the other too.
+
+## 2026-12-14: the deck box's cuts moved here from the workbench
+
+Until now the paper deck box workbench (formeriet) drove the Cameo through `cut-proxies`: it kept
+its own copy of how a box is cut (the blade for each paper and pouch, where a pouch lies on the
+mat, the window merged into the box for an open window, how many proof targets were cut) and turned
+it into flags. Three encounters came from that split:
+
+- **Tatyova's window cut at force 33, meant to be 20** (2026-11-11). The workbench's dev server had
+  loaded its cut settings at startup and kept sending the old ones after the file changed; the
+  session log's `FX33` showed what was sent. The window came out clean, so 33 stayed.
+- **Every `--svg` cut failed** the same day, the str-for-Path bug above: the workbench's cuts were
+  the only `--svg` cuts, and no test here sent one.
+- **Proof cuts were counted by reading `cut-proxies`' output** with a pattern, and when its wording
+  changed (2026-11-29, "Proof cut on target N") the workbench had to follow.
+
+The class: two programs held the knowledge of one job, joined by a command line, so every change on
+one side had to be mirrored on the other, and a running process could hold an old copy. The lesson:
+one program owns a job, and the hand-over between programs carries what the artifact is (its cut
+files, its marks, its targets, its paper), never how to process it. What changed: `mtg-proxy deckbox
+add` takes a printed sheet over and copies its cut files into a folder of its own, the window and
+box cuts run through `cut_flow` here, the sheet's sheet.json keeps what is cut and the proof targets
+used (from the cut's own options, not its output), and the box and window blades are presets beside
+the proxy sheets', under the same Blade settings.
+
+The deck box's earlier cut encounters, from the workbench's notes, for whoever cuts the next one:
+
+- **Force 20 stopped short whatever the depth** (Aminatou, the first box on 220 gsm, 2026-10-26).
+  First thought: a heavier sheet wants more depth, so it was cut at depth 6, then test squares at
+  7, 8 and 9. All stopped equally short: the force limits it. Force 33, speed 4, depth 6, 3 passes
+  went through, and is the `box` preset with a fourth pass since Tatyova's box held on after three
+  (2026-11-11, cause unknown; the blade may be wearing).
+- **Proof cuts on the marks ruined the marks** (Aminatou, 2026-10-26). Three rounds traced the square
+  and the L's at the box's force 33, and the grooves kept the scan from finding the square again.
+  Proof cuts now go on targets of their own, one per round, at a light blade.
+- **A dark sheet laminated straight off the printer clouded and delaminated** (Orah, 2026-10-26):
+  the ink wasn't dry. The runbook says to let it dry first.
+- **A continuous score along each fold delaminated the film** along the tuck's and the lid's folds
+  (2026-10-26). The folds became 3.5 mm dashes scored in the light pass, which Orah's and Rocco's
+  boxes proved the same day.
+- **Boxes laid with the pouch's corner on the grid's lay further right than expected** (2026-10-28):
+  4.5-6.7 mm right and 1.2-3.5 mm down against the 3 mm the pouch's margin gives, and three scans
+  started on the pouch's band and missed. The cut now expects 5.5 right and 2.75 down
+  (`deckbox.paper_at`), within 1.6 mm of every one.
+- **A 125 µm pouch is past the AutoBlade** (Gisa, 2026-11-01, above): six passes at force 33 left
+  the bottom film whole, and force 38 skipped. The box blade warns from a 0.47 mm sandwich on.
 
 ## 2026-12-13: faint marks at the top of two laminated sheets failed registration ten times
 

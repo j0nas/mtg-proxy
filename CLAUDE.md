@@ -6,6 +6,11 @@ operator uses (`wizard.py`); `mtg-proxy make|print|cut|…` are the same steps f
 README is the reference for every setting and the measurements behind it; the Cameo's firmware is
 reverse-engineered in `~/Desktop/projects/cut/cameo-re` (`INVESTIGATION.md`, `NOTES.md`).
 
+It also cuts the paper deck box. The deck box workbench (formeriet, `apps/paper-deck-box`) designs
+and prints the sheet and hands it over with `mtg-proxy deckbox add`; the window cut, the box cut,
+proof cuts and recut passes are all here (`deckbox.py`, runbook `docs/deck-box.md`). The workbench
+passes what the printed sheet is (cut files, mark inset, proof targets, paper), never how to cut it.
+
 ## Log every encounter, and learn from all of them
 
 `docs/lessons.md` is the log of everything that went wrong or cost time, with the general lessons

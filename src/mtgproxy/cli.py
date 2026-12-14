@@ -436,7 +436,8 @@ def cut(
             "--score-force",
             min=1,
             max=40,
-            help="force for the SVG's scored lines (stroke #00ff00), cut first in one pass; an untested guess",
+            help="force for the SVG's scored lines (stroke #00ff00), cut first in one pass (15 and depth 3 "
+            "score the deck box's 80 µm film, 2026-10-26)",
         ),
     ] = cutting.SCORE_FORCE,
     score_speed: Annotated[
