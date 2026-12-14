@@ -162,13 +162,37 @@ out 0.26-0.45 mm narrower than the next try (bun-ball 13:23, 13:43 and 14:01 on 
 paper read 0.56-0.83 of the quiet point above it, and the survey, which pins the square's edges
 halfway between 100 and that quiet point, put an edge too far out: on bun-ball 13:23 the first reading
 past the square's right edge read 339 against ink at 82 and paper at 404-433, exactly the survey's
-halfway to the quiet point's 578, so it counted as ink and the edge went there. The old check refused these for the
-same dim paper, by accident; no reading the check takes resolves 0.4 mm. The other fourteen read the
-same width as their next try. In the simulator (`tests/test_cameo_check_a2.py`, a sheet read through
-a spot fitted to the test sheet's profiles) the new rule refuses every frame a millimetre or more
-off with each corner anywhere from x0.4 to x1.5 as bright (from 0.75 mm on an even sheet), and
-frames on the pouch's band or the paper's edge, as the old rule does; both pass a frame half a
-millimetre off.
+halfway to the quiet point's 578, so it counted as ink and the edge went there. The old check
+refused these for the same dim paper, by accident; no reading the check takes resolves 0.4 mm. The
+other fourteen read the same width as their next try. In the simulator (`tests/test_cameo_check_a2.py`,
+a sheet read through a spot fitted to the test sheet's profiles) the new rule refuses every frame a
+millimetre or more off with each corner anywhere from x0.4 to x1.5 as bright (from 0.75 mm on an
+even sheet), and frames on the pouch's band or the paper's edge, as the old rule does; both pass a
+frame half a millimetre off.
+
+The survey had the same flaw. It measured every leg where its readings crossed halfway from A2_INK
+(100) to the quiet point, and took a reading as a line only against that point. Kelsien's faint
+top-right legs read 307-348 at their darkest, 6-16 levels under that halfway, so the edges went where
+the readings barely crossed it: the legs measured 0.02-0.35 mm wide and were passed over, twice
+ending in "Couldn't find the top-right mark" (14:29, 14:45) and once with the paper's top edge,
+4.7 mm off, taken for the level leg (14:42, the fit 0.80° off square). Now, on a2, `survey.own_line`
+reads the paper 1.75 mm either side of a line and puts its edges halfway between the palest of the
+two and the line's own darkest reading, and the search counts a reading as standing out against the
+palest one it has taken. Replayed on those three tries' logged readings (every point the new code
+reads lies on a logged reading or between two up to 0.9 mm apart), it finds the top-right upright at
+294.29 mm, 1.15 mm wide, where the old code had a 0.02 mm sliver at 294.22, at 296.81 in the 14:45
+try, and the level leg at 8.21 instead of the paper's edge at 3.52. With those, 14:45 fits 286.85 x
+200.34 mm and 14:42 fits 286.97 x 200.48, square, against 286.93 x 200.40 on the try that cut;
+14:29 fits 286.81 x 199.92, its height from marks measured as the old code did. Over the other 631
+logged leg searches the replay can cover, the new code puts each leg within 0.03 mm of where the old
+one did (95th percentile; median 0.002). Each leg costs two more readings, 8 on a sheet, about 1.5 s.
+
+Still the same flaw, not changed: the survey's square is measured halfway from A2_INK to the quiet
+point (the six fits above), the search's first reading and its give-up after eight readings with
+none paper are judged against the quiet point too, and the flatness check before the survey compares
+each quiet point with one reading mid-top. The square's fix can't be replayed from the logs, which
+hold no readings inside its edges at the points a new cut would halve to; it wants a run on the
+Cameo with a patchy laminated sheet.
 
 ## 2026-12-14: the deck box's cuts moved here from the workbench
 

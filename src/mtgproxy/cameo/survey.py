@@ -79,17 +79,23 @@ class Mode:
     leg_halvings: int = LEG_HALVINGS
     square_halvings: int = SQUARE_HALVINGS
     far_halvings: int = FAR_HALVINGS
-    faint: bool = False  # a line that never reads halfway to full ink is measured against its own ink
+    # a line measured against its own darkest reading and the paper read either side of it on this
+    # load (``own_line``), and found against the palest reading its search has taken (``search``)
+    own: bool = False
 
 
 TB63_MODE = Mode()
 # a2: legs read 1.1-1.25 mm wide at half level, so readings 0.5 mm apart always land on one; each leg
 # edge to 0.19 mm by halving, the square's far edge to 0.16 mm (2026-11-11: edges are sharp, repeating
 # within 0.005 mm). Eight readings with no paper round a mark and it is given up: 1.5 s.
-# Faint legs (``sensing.A2_FAINT``): a leg read 0.63 of the paper beside it at its darkest, short of
-# halfway to full ink, and the survey passed it by and took the paper's edge 5 mm on for the leg.
+# Each leg against its own ink and paper (``own_line``): a laminated sheet's brightness moves by half
+# from patch to patch, so the quiet point read beside the mark before the survey, and A2_INK, measured
+# on one sheet, put a faint leg's halfway level anywhere from above its paper to just over its darkest
+# reading. On 2026-12-13 legs at 0.55-0.7 of their paper never reached it and were passed by; on
+# 2026-12-14 Kelsien's top-right legs (0.53-0.7) crossed it by 6-16 levels, measured 0.02-0.35 mm wide,
+# and were passed by too, three times, the search taking the paper's edge for one of them once.
 A2_MODE = Mode(
-    sensing.A2_SCALE, step=0.5, blind=8, leg_halvings=3, square_halvings=5, far_halvings=3, faint=True
+    sensing.A2_SCALE, step=0.5, blind=8, leg_halvings=3, square_halvings=5, far_halvings=3, own=True
 )
 
 
@@ -154,28 +160,64 @@ def line(
     """Both edges of the line that reads ``level`` at ``t``, each looked for within ``reach``, where
     the level crosses halfway from ``paper`` to full ink. A reading short of halfway is the line's
     blurred edge: the reading half a STEP to either side that passes it stands in, and with none,
-    None, unless ``mode.faint``: then a darkest reading that stands out from the paper (``dim``)
-    makes it a faint line, whose edges lie halfway between that reading and the paper. A side whose
-    readings never reach paper gives the line the whole reach on that side and an infinite width,
-    so it is passed over as too wide."""
+    None. A side whose readings never reach paper gives the line the whole reach on that side and an
+    infinite width, so it is passed over as too wide. On the debug sensor, ``own_line``."""
+    if mode.own:
+        return own_line(read, t, level, reach, halvings, mode)
     sc = mode.scale
     cut = sc.halfway(paper)
     if not sc.inkward(level, cut):
-        darkest = (t, level)
         for t2 in (t - mode.step / 2, t + mode.step / 2):
             l2 = read(t2)
             if l2 is not None and sc.inkward(l2, cut):
                 t, level = t2, l2
                 break
-            if l2 is not None and sc.inkward(l2, darkest[1]):
-                darkest = (t2, l2)
         else:
-            if not (mode.faint and sc.dim(darkest[1], paper)):
-                return None
-            t, level = darkest
-            cut = (level + paper) / 2
-    lo = edge(read, t, level, t - reach, paper, cut, halvings, mode)
-    hi = edge(read, t, level, t + reach, paper, cut, halvings, mode)
+            return None
+    return _edges(read, t, level, paper, paper, cut, reach, halvings, mode)
+
+
+def own_line(
+    read: Callable[[float], int | None], t: float, level: int, reach: float, halvings: int, mode: Mode
+) -> Line | None:
+    """``line`` on the debug sensor, against what this line reads on this load: its paper is the
+    palest of the two readings ``reach`` either side of it, where its edges are taken to end, and its
+    edges lie halfway between that paper and its own darkest reading. Where ``level`` isn't ink
+    (``sensing.check_ink``) the readings half a STEP either side are read too, and the darkest
+    stands in. None when the darkest isn't under A2_FAINT of the paper: nothing stands out there.
+    Replayed on the logs, a leg's centre comes out within 0.03 mm of where the quiet point and A2_INK
+    put it (95th percentile), and a faint leg is measured at its own half level, however near its
+    darkest reading comes to A2_INK's halfway."""
+    sides = [read(t - reach), read(t + reach)]
+    paper = max((v for v in sides if v is not None), default=None)
+    if paper is None:
+        return None
+    if not sensing.check_ink(level, paper):
+        for t2 in (t - mode.step / 2, t + mode.step / 2):
+            l2 = read(t2)
+            if l2 is not None and l2 < level:
+                t, level = t2, l2
+    if not level < sensing.A2_FAINT * paper:
+        return None
+    lo, hi = (paper if v is None else v for v in sides)
+    return _edges(read, t, level, lo, hi, (level + paper) / 2, reach, halvings, mode)
+
+
+def _edges(
+    read: Callable[[float], int | None],
+    t: float,
+    level: int,
+    paper_lo: int,
+    paper_hi: int,
+    cut: float,
+    reach: float,
+    halvings: int,
+    mode: Mode,
+) -> Line:
+    """The line through ink ``level`` at ``t`` from its two edges (``edge``) within ``reach``, where
+    the readings cross ``cut``, paper taken to read ``paper_lo`` and ``paper_hi`` at the reach's ends."""
+    lo = edge(read, t, level, t - reach, paper_lo, cut, halvings, mode)
+    hi = edge(read, t, level, t + reach, paper_hi, cut, halvings, mode)
     if lo is None or hi is None:
         a, b = t - reach if lo is None else lo, t + reach if hi is None else hi
         return Line((a + b) / 2, math.inf)
@@ -193,7 +235,8 @@ def search(
     mode: Mode = TB63_MODE,
 ) -> Line | None:
     """The first line of ``width`` within ``reach`` of ``guess``, readings ``mode.step`` apart from the
-    guess outwards, nearest first; a line of the wrong width is passed over."""
+    guess outwards, nearest first; a line of the wrong width is passed over. On the debug sensor a
+    reading stands out against the palest one the search has taken so far (``paper`` for its first)."""
     sc = mode.scale
     n = math.floor(reach / mode.step + 1e-9)
     order = [0.0, *(k * s * mode.step for k in range(1, n + 1) for s in (1, -1))]
@@ -213,8 +256,13 @@ def search(
         t = guess + off
         if any(a <= t <= b for a, b in passed):
             continue
+        palest = max((v for v in levels if v is not None), default=None)
         level = tracked(t)
-        if not hit(level, paper, mode):
+        if mode.own and palest is not None:
+            # against the palest reading this search has taken, on this load: under A2_FAINT of it
+            if level is None or not level < sensing.A2_FAINT * palest:
+                continue
+        elif not hit(level, paper, mode):
             continue
         assert level is not None
         found = line(tracked, t, level, sc.paper_under(base, level), edge_reach, halvings, mode)

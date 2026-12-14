@@ -404,8 +404,54 @@ def test_a_faint_line_is_measured_from_its_own_darkest_reading_on_a2_only():
     got = survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, survey.A2_MODE)
     assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
     assert survey.LEG_WIDTH[0] <= got.width <= survey.LEG_WIDTH[1]
-    no_faint = replace(survey.A2_MODE, faint=False)
-    assert survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, no_faint) is None
+    no_own = replace(survey.A2_MODE, own=False)
+    assert survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, no_own) is None
+
+
+def leg(paper: int, darkest: int):
+    """Readings across a 1 mm leg (centre 0) through a spot like a2's: ``darkest`` within 0.1 mm of
+    its centre line, halfway to ``paper`` 0.55 mm off it (1.1 mm wide at half level), ``paper`` from
+    1 mm out."""
+
+    def read(t: float) -> int:
+        return round(darkest + (paper - darkest) * max(0.0, min(1.0, (abs(t) - 0.1) / 0.9)))
+
+    return read
+
+
+def search(read, guess: float, quiet: int, mode=survey.A2_MODE):
+    return survey.search(read, guess, 5.2, quiet, survey.LEG_WIDTH, survey.LEG_EDGE, mode.leg_halvings, mode)
+
+
+@pytest.mark.parametrize(("paper", "darkest", "quiet"), [(560, 307, 527), (567, 318, 567), (590, 346, 617)])
+def test_a_faint_leg_just_past_the_quiet_points_halfway_is_found_at_its_own(paper, darkest, quiet):
+    # Kelsien's top-right legs on 2026-12-14: darkest 307-346 beside paper at 530-616, the quiet
+    # point inside the L 527-617, so halfway from A2_INK to it (313-359) lay just above the darkest
+    # reading. The leg measured 0.08-0.49 mm wide there and was passed over, and once the search ran on
+    # and took the paper's edge for it.
+    read = leg(paper, darkest)
+    assert search(read, 0.47, quiet, replace(survey.A2_MODE, own=False)) is None
+    got = search(read, 0.47, quiet)
+    assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
+    assert 1.0 <= got.width <= 1.6
+
+
+@pytest.mark.parametrize("quiet", [260, 360, 616])
+def test_a_black_leg_on_paper_much_dimmer_or_brighter_than_the_quiet_point_is_found(quiet):
+    # Kelsien's bottom-left at 14:10: paper 217-259, legs 28-52. Measured against paper read beside
+    # it, the leg comes out where it is whatever the quiet point read before the survey.
+    read = leg(240, 40)
+    got = search(read, 0.4, quiet)
+    assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
+    assert 1.0 <= got.width <= 1.6
+
+
+def test_a_dark_band_wider_than_a_leg_is_still_passed_over():
+    # the pouch's band past the paper's edge: dark from 0 on, paper before it
+    def read(t: float) -> int:
+        return 140 if t >= 0 else 580 if t < -1.0 else round(580 - (t + 1.0) * 440)
+
+    assert search(read, 0.3, 580) is None
 
 
 def test_the_sensor_mode_without_the_debug_sensor_says_so_before_reading_anything():

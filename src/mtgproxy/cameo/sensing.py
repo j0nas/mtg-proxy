@@ -150,9 +150,10 @@ A2_PAPER_FRACTION = 0.75  # paper: at least this fraction of the reference (blan
 # Faint marks. On 2026-12-13 two laminated sheets read their top-right L's legs at 193-316 beside paper
 # at 316-450 (0.55-0.7 of it), and the square at 132-224, where the 17 sheets before read the legs at
 # 104-149 and the square at 68-107; the bottom-left L read as dark as ever. The legs never reach halfway
-# to full ink, so the survey pins a faint leg's edges halfway between its own darkest reading and the
-# paper (``survey.line``), and the check passes a mark whose darkest reading is under A2_FAINT of the
-# paper right beside it on every side (``faint``). Those legs read 0.63-0.67 of that paper.
+# to full ink, so the survey pins every leg's edges halfway between its own darkest reading and the
+# paper read beside it (``survey.own_line``), and the check passes a mark whose darkest reading is
+# under A2_FAINT of the paper right beside it on every side (``faint``). Those legs read 0.63-0.67 of
+# that paper.
 A2_FAINT = 0.75
 # The check after a fit on a2 (``driver.check_marks``): every mark against the palest of the blank-paper
 # points read round it on the same load (``check_paper``). Over the 139 right fits in output/cut to

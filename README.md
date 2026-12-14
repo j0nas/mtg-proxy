@@ -725,7 +725,10 @@ the square by its four edges and each L by both edges of both legs, halfway alon
 6 mm either side for the bottom-left L's upright leg (about 1.2° of turn) and placing the rest from
 what that says. An edge is pinned by halving between ink and paper and interpolating between the
 last two readings, and a line's centre is the middle of its two edges, so ink spread and the spot's
-blur cancel. Print that isn't a mark (a card, a pouch's band, glare) shows as the wrong width and is
+blur cancel. On the debug sensor each leg's edges lie halfway between its own darkest reading and the
+paper read 1.75 mm either side of it on the same load (`survey.own_line`), so a faint leg measures as
+wide as a black one; Kelsien's faint top-right legs (2026-12-14) measured 0.02-0.35 mm wide against
+the quiet point's level and were passed over. Print that isn't a mark (a card, a pouch's band, glare) shows as the wrong width and is
 passed over. The page is fitted to the marks as the firmware fits its frame, and refused unless its
 edges come out square to 0.4° and the marks as far apart as printed to 1.5 %. About 30 readings,
 100 s; the job is then cut through that fit, in the same machine frame the readings were taken in.
