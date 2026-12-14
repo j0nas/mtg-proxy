@@ -690,7 +690,10 @@ def test_a_scored_job_reads_the_marks_after_the_blade_change_before_it_cuts():
     scores_at, outline_at = out.index(fold), out.index(square)  # the fold's first move, then the square's
     between = out[scores_at:outline_at]
     assert between.count("TB63,4") == 2 and "TF5,1" in between  # the cut blade back, then one L's legs
-    assert "Marks still in place after the scoring | the marks still read where the scan put them" in said
+    assert (
+        "Marks still in place after the scoring | the marks still read where the registration put them"
+        in said
+    )
 
 
 def test_a_machine_that_loses_its_place_changing_blades_never_cuts_the_outline():

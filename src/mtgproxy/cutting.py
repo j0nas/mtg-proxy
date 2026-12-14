@@ -42,7 +42,9 @@ class CutError(Exception):
     again stops the same way), "machine" at the machine before any of the job's cut went to it, "cut"
     part way through the cut. ``lost``: the Cameo couldn't be reached, or stopped answering. ``left``:
     after part of a 3x3's cut, its slots not known to be cut whole, when some are (else None).
-    ``scored``: an --svg's scored lines were cut before it stopped."""
+    ``scored``: an --svg's scored lines were cut before it stopped. ``sensor_missing``: the sensor's own
+    registration can't run on this Cameo (its fast reading isn't there), so only the Cameo's own scan can
+    register the sheet."""
 
     def __init__(
         self,
@@ -54,6 +56,7 @@ class CutError(Exception):
         lost: bool = False,
         left: tuple[int, ...] | None = None,
         scored: bool = False,
+        sensor_missing: bool = False,
     ):
         super().__init__(msg)
         self.detail = detail
@@ -62,6 +65,7 @@ class CutError(Exception):
         self.lost = lost
         self.left = left
         self.scored = scored
+        self.sensor_missing = sensor_missing
 
 
 @dataclass(frozen=True)
@@ -772,6 +776,7 @@ def run_cut(o: CutOptions) -> int:
             lost=lost,
             left=left,
             scored=progress.scored,
+            sensor_missing=getattr(e, "sensor_missing", False),
         ) from e
     finally:
         log.close()
@@ -976,18 +981,30 @@ def sense_table(readings) -> str:
 
 
 def diagnose_report(seen, frame, flat=None) -> str:
-    """The verdict first (with ``flat``, the blank paper beside the marks too), then each row:
-    where the mark is (+ right or down), its peak, the paper beside it, and the readings as bars."""
+    """Which reading the rows were read with, the verdict (with ``flat``, the blank paper beside the marks
+    too), then each row: where the mark is (+ right or down), its peak, the paper beside it, and the
+    readings as bars, the ink the longer on either reading."""
     from .cameo import sensing
 
     at = "" if frame.paper_at == (0, 0) else f", the paper's corner {frame.placed()}"
-    rows = [f"Before any scan, in the loaded mat's frame (page mm{at}):"]
+    how = (
+        "read with the sensor's fast reading (a2: ink reads low, paper high), as a cut finds the marks"
+        if any(s.scale is sensing.A2_SCALE for s in seen)
+        else "read with TB63, the slow reading (ink reads high): this Cameo's fast reading (a2) didn't open"
+    )
+    rows = [f"Before any scan, in the loaded mat's frame (page mm{at}), {how}:"]
     rows += [f"  {line}" for line in sensing.verdict(seen, frame, flat)]
     for s in seen:
         where = "no clear mark" if s.shift is None else f"{s.shift:+.2f} mm"
         paper = "?" if s.paper_range is None else f"{s.paper_range[0]}-{s.paper_range[1]}"
         rows.append(f"{s.row.mark}, {s.row.what}: {where}, peak {s.peak}, paper {paper}")
         for pt, level in zip(s.row.points, s.levels, strict=True):
-            bar = "#" * round((level or 0) / 255 * 40)
+            # the bar is the ink: TB63 reads it high (to 255), a2 low (paper to 616)
+            ink = (
+                (level or 0) / 255
+                if s.scale is sensing.TB63
+                else (616 - (616 if level is None else level)) / 616
+            )
+            bar = "#" * round(ink * 40)
             rows.append(f"  {pt.offset - s.row.middle:+5.2f} mm  {'?' if level is None else level:>4}  {bar}")
     return "\n".join(rows)

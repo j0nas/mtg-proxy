@@ -30,7 +30,7 @@ from a2_sheet import (
     slope,
     spot,
 )
-from mtgproxy.cameo import driver, protocol, session
+from mtgproxy.cameo import driver, protocol, reading, session
 from test_cameo_survey import A2Mat, outline, record
 
 LAID = (3.6, 0.0)  # where the sheet lies on the mat, about: the sensor can't reach left of 1.7 mm
@@ -59,10 +59,15 @@ def register(f: session.Frame, at=LAID, turn: float = 0.0, **sheet_kw):
     line = outline(f.inset + 20, f.top + 20)
     job = session.Job([line], replace(f, paper_at=LAID), protocol.Blade(), (0.0, 0.0), shapes=[line])
     driver.cut(job, mat, log, [driver.default_start(job.frame)], check=True, register="sensor")
-    (s,) = [fields for e, fields in events if e == "surveyed"]
-    fit = session.Fit((f.inset, f.top), tuple(s["origin"]), tuple(s["across"]), tuple(s["down"]))
+    fit = cut_fit(f, events)
     marks = [(f.inset, f.top), (f.inset + f.width, f.top), (f.inset, f.top + f.height)]
     return events, mat, [math.dist(fit.at(*p), mat.mat(*p)) for p in marks]
+
+
+def cut_fit(f: session.Frame, events) -> session.Fit:
+    """The fit the job was cut through: the survey's, refitted through each mark's middle measure."""
+    (s,) = [fields for e, fields in events if e == "sensor_refit"]
+    return session.Fit((f.inset, f.top), tuple(s["origin"]), tuple(s["across"]), tuple(s["down"]))
 
 
 @pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
@@ -145,7 +150,212 @@ def test_an_l_within_a_millimetre_of_a_sealed_pouchs_edge_is_a_limit(nearer):
     line = outline(g.inset + 20, g.top + 20)
     job = session.Job([line], replace(g, paper_at=LAID), protocol.Blade(), (0.0, 0.0), shapes=[line])
     driver.cut(job, mat, log, [driver.default_start(job.frame)], check=True, register="sensor")
-    (s,) = [fields for e, fields in events if e == "surveyed"]
-    fit = session.Fit((g.inset, g.top), tuple(s["origin"]), tuple(s["across"]), tuple(s["down"]))
+    fit = cut_fit(g, events)
     off = math.dist(fit.at(g.inset + g.width, g.top), mat.mat(g.inset + g.width, g.top))
     assert off <= 0.06 if nearer < 2 else 0.2 <= off <= 0.5
+
+
+# --- what two reviews found on 2026-12-14, through the whole registration ---------------------------
+
+
+def lay(f: session.Frame, sheet: Laminate, at=LAID, turn: float = 0.0, stretch=(1.0, 1.0)):
+    """Cut an outline on ``f`` through the sensor's registration of ``sheet`` lying ``at``, turned
+    ``turn`` degrees and printed ``stretch`` times its size: the events, the mat, and how far the fit
+    that cut put each mark's corner from where it lies (mm); raises the run's stop."""
+    mat = LaminateMat(sheet, at=at, turn=turn, stretch=stretch)
+    events, log = record()
+    line = outline(f.inset + 20, f.top + 20)
+    job = session.Job([line], replace(f, paper_at=LAID), protocol.Blade(), (0.0, 0.0), shapes=[line])
+    try:
+        driver.cut(job, mat, log, [driver.default_start(job.frame)], check=True, register="sensor")
+    except session.CutError:
+        assert not mat.drawn
+        raise
+    fit = cut_fit(f, events)
+    marks = [(f.inset, f.top), (f.inset + f.width, f.top), (f.inset, f.top + f.height)]
+    return events, mat, [math.dist(fit.at(*p), mat.mat(*p)) for p in marks]
+
+
+def speck(f: session.Frame, d: float, shade: float) -> tuple:
+    """A speck of print 0.8 mm across, ``d`` mm right of the bottom-left L's upright, on the row the survey
+    looks for it on."""
+    x, y = f.inset + d, f.top + f.height - f.length / 2
+    return (((x - 0.4, y - 0.4, x + 0.4, y + 0.4), shade),)
+
+
+@pytest.mark.parametrize("d", [2.1, 2.2])
+def test_a_pale_speck_beside_the_bottom_left_upright_is_passed_over(d):
+    # A review's simulator (2026-12-14): on a 3x3 turned 0.3°, the survey took a speck 0.8 mm across at
+    # 0.6 of the paper, 2.1-2.2 mm right of the bottom-left upright on its search row, for the leg, and
+    # the fit cut 2.2 mm off. It stands out under half as far as the L's level leg: the next line, the
+    # leg, is taken. Seen through a spot as sharp as the reviewer's (0.27 mm), where the speck stands out.
+    f = SHEET_3X3
+    sharp = {"blur": lambda x, y: 0.6}
+    _, mat, off = lay(f, Laminate(f, art=cards(f) + speck(f, d, 0.6), **sharp), turn=0.3)
+    assert max(off) <= 0.1 and mat.drawn
+
+
+@pytest.mark.parametrize("d", [1.6, 2.2])
+def test_a_dark_speck_beside_the_bottom_left_upright_is_never_cut_through(d):
+    # As dark as the leg, the speck stands out as far: if the survey takes it, the check measures the leg
+    # near its corner and its end, where the speck isn't, and refuses the fit; it never cuts through it.
+    f = SHEET_3X3
+    try:
+        _, mat, off = lay(f, Laminate(f, art=cards(f) + speck(f, d, 0.17)), turn=0.3)
+    except session.CutError as e:
+        assert "a second look didn't find the bottom-left mark" in str(e)
+    else:
+        assert max(off) <= 0.1 and mat.drawn
+
+
+def test_a_refused_second_look_stops_the_cut():
+    # a dark line printed on past the top-right upright's end, where nothing else is wrong: the check
+    # refuses the fit, and nothing is cut
+    f = BOX
+    x, y = f.inset + f.width, f.top + f.length
+    sheet = Laminate(f, art=(((x - 0.575, y, x + 0.575, y + 12.0), 0.17),))
+    with pytest.raises(session.CutError, match=r"a line runs on past the end of the top-right mark"):
+        lay(f, sheet)
+
+
+@pytest.mark.parametrize(("f", "turn"), [(SHEET_3X3, -0.5), (SHEET_3X3, -0.9), (BOX, -0.9)])
+def test_a_sheet_turned_anticlockwise_on_a_sealed_pouch_fits(f, turn):
+    # A review's simulator: on a sealed pouch the dark line at the paper's left edge, about 1 mm wide,
+    # lay within the bottom-left upright's search when the sheet was turned 0.4° or more anticlockwise
+    # (0.8° on the deck box), was taken for the leg, and with no level leg beside it the search stopped.
+    # 14 of 168 logged 3x3 loads were turned 0.36° or more that way. The next line is tried.
+    _, mat, off = lay(f, Laminate(f, art=cards(f), border=True), turn=turn)
+    assert max(off) <= 0.1 and mat.drawn
+
+
+def disc(f: session.Frame, past: float, level: float):
+    """Glare ``level`` over the square, ending ``past`` mm past its edges (a soft 0.3 mm edge)."""
+    cx, cy = f.inset + 2.5, f.top + 2.5
+
+    def offset(x: float, y: float) -> float:
+        return level * a2_sheet._phi((2.575 + past - math.dist((x, y), (cx, cy))) / 0.3)
+
+    return offset
+
+
+@pytest.mark.parametrize(
+    ("f", "past"), [(BOX, 1.5), (BOX, 2.5), (SHEET_3X3, 1.1), (SHEET_3X3, 1.5), (SHEET_3X3, 2.5)]
+)
+def test_glare_over_the_square_that_ends_short_of_its_far_paper_fits(f, past):
+    # A review's simulator: glare over the square that ends 1-3.5 mm past it leaves the paper 6 mm on,
+    # which the placement and the survey judged the square against, dimmer than the square's lifted ink
+    # (Kelsien's square 335 beside paper clipped at 616), and the sheet stopped "Couldn't find". The paper
+    # just past the square's edge, on the glare, stands for it, 0.75 mm past where 1.25 isn't on the glare.
+    # Glare ending a millimetre or less past the square is a limit: the check, measuring 1.25 mm off its
+    # middle, finds it ending nearer still, and refuses the fit.
+    _, mat, off = lay(f, Laminate(f, art=cards(f), gain=lambda x, y: 0.45, offset=disc(f, past, 300)))
+    assert max(off) <= 0.1 and mat.drawn
+
+
+@pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
+def test_a_square_under_glare_lying_off_where_expected_is_hunted_and_fits(f):
+    # The hunt judges each reading against the paper 5.9 mm right of it, past any square holding it; with
+    # glare over the square that ends 2 mm past it, the paper just past its right edge stands for it.
+    sheet = Laminate(f, art=cards(f), gain=lambda x, y: 0.45, offset=disc(f, 2.0, 300))
+    events, mat, off = lay(f, sheet, at=(LAID[0] + 3.5, LAID[1]))
+    assert any(e == "hunt" for e, _ in events) and max(off) <= 0.1 and mat.drawn
+
+
+@pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
+def test_a_square_that_doesnt_measure_on_its_row_is_measured_above_and_below_it(f):
+    # glare 2 mm across on its right edge, on the row the placement put its middle on, lifts that edge's
+    # ink past halfway: the square measures there as too narrow
+    cx, cy = f.inset + 5.0, f.top + 2.5
+
+    def offset(x: float, y: float) -> float:
+        return 300 * a2_sheet._phi((1.0 - math.dist((x, y), (cx, cy))) / 0.15)
+
+    _, mat, off = lay(f, Laminate(f, art=cards(f), gain=lambda x, y: 0.6, offset=offset))
+    assert max(off) <= 0.1 and mat.drawn
+
+
+@pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
+@pytest.mark.parametrize("degrees", [0, 90, 180])
+@pytest.mark.parametrize("level", [300, 350])
+def test_a_sharp_glare_edge_across_the_squares_middle_fits(f, degrees, level):
+    # The glare clips the paper on its side of the square and lifts the ink there: that side's depth came
+    # out under half the other's (350), or over half and a line between the two sides' ink readings put
+    # the far edge millimetres out (300). Each edge goes on its own side's ink and paper.
+    ux, uy = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    cx, cy = f.inset + 2.5, f.top + 2.5
+
+    def offset(x: float, y: float) -> float:
+        return level * a2_sheet._phi(((x - cx) * ux + (y - cy) * uy) / 0.05)
+
+    # the clipped side's halfway lies too near the ink (a2_sheet.CLIPS): up to 0.18 mm here
+    _, mat, off = lay(f, Laminate(f, art=cards(f), gain=lambda x, y: 0.8, offset=offset))
+    assert max(off) <= 0.2 and mat.drawn
+
+
+@pytest.mark.parametrize(("amp", "at"), [(100, 4.7), (150, 5.0), (200, 5.3)])
+def test_a_glare_spot_on_the_squares_edge_where_the_survey_measured_it_moves_the_cut_none(amp, at):
+    # A review's simulator: a glare spot 1.6-2.4 mm across on the square's right edge at its middle row,
+    # where the survey measures it, put the fit 0.2-0.34 mm off, and the check, measuring off that row,
+    # passed it. The cut goes through the middle of each mark's three measures, two of them clear of it.
+    f = BOX
+    cx, cy = f.inset + at, f.top + 2.5
+
+    def offset(x: float, y: float) -> float:
+        return amp * a2_sheet._phi((0.8 - math.dist((x, y), (cx, cy))) / 0.15)
+
+    events, mat, off = lay(f, Laminate(f, gain=lambda x, y: 0.6, offset=offset))
+    (s,) = [fields for e, fields in events if e == "surveyed"]
+    first = session.Fit((f.inset, f.top), tuple(s["origin"]), tuple(s["across"]), tuple(s["down"]))
+    surveyed = math.dist(first.at(f.inset, f.top), mat.mat(f.inset, f.top))
+    assert max(off) <= 0.05 and surveyed >= 0.2 and mat.drawn, (off, surveyed)
+
+
+def test_a_sheet_laid_past_the_sensors_reach_says_so():
+    # A review: a 3x3 laid 0.55 mm or more left of the mat's zero puts the paper left of its square past
+    # the head's reach; the survey read nothing there and said it couldn't find the square.
+    f = SHEET_3X3
+    with pytest.raises(
+        session.CutError, match=r"The sheet lies too far left for the sensor to reach its left marks"
+    ):
+        lay(f, Laminate(f, art=cards(f)), at=(-0.7, 0.0))
+
+
+def test_marks_printed_a_little_further_apart_than_the_print_says_are_refused_as_the_print():
+    # survey.A2_LIMITS: 0.5 % on the debug sensor (TB63_LIMITS take 1.5 %). A sheet printed 0.6 % larger
+    # isn't the print, and the stop says to check it printed at 100 %, where it blamed a misread.
+    f = BOX
+    with pytest.raises(session.CutError, match=r"Check the sheet was printed at 100 %") as e:
+        lay(f, Laminate(f, art=cards(f)), stretch=(1.006, 1.0))
+    assert "0.60 % further apart across than printed" in e.value.detail
+
+
+class BlankMat(LaminateMat):
+    """``LaminateMat`` whose a2 gives no number where ``blank(page x, page y)``."""
+
+    def __init__(self, sheet: Laminate, blank, **kw):
+        super().__init__(sheet, **kw)
+        self.blank = blank
+
+    def write(self, data: bytes) -> None:
+        n = len(self.pending)
+        super().write(data)
+        if len(self.pending) > n and self.light and self.unlocked:
+            y, x = self.g9
+            if self.blank(*self.page(x + reading.SENSOR_RIGHT, y)):
+                self.pending[-1] = b"  ERR\x03"
+
+
+def test_a_reading_with_no_number_at_a_mark_stops_as_the_link_not_as_a_mark_not_found():
+    # A review: a reading that gave no number left whatever needed it unknown, and the stop said it
+    # couldn't find the mark. It says what happened.
+    f = BOX
+    x, y = f.inset, f.top + f.height - f.length / 2  # the bottom-left upright, where the survey reads it
+    mat = BlankMat(Laminate(f), lambda px, py: abs(py - y) < 0.05 and abs(px - x) < 2.0, at=LAID)
+    _, log = record()
+    line = outline(f.inset + 20, f.top + 20)
+    job = session.Job([line], replace(f, paper_at=LAID), protocol.Blade(), (0.0, 0.0), shapes=[line])
+    with pytest.raises(
+        session.CutError, match=r"The Cameo's sensor gave no reading by the bottom-left corner"
+    ) as e:
+        driver.cut(job, mat, log, [driver.default_start(job.frame)], check=True, register="sensor")
+    assert "came back as no number" in e.value.detail and not mat.drawn

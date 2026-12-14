@@ -38,11 +38,13 @@ if TYPE_CHECKING:
 class CutError(Exception):
     """A job stopped. The message is the operator's, in plain words: what happened, then on the lines
     after it what to do. ``detail`` holds the readings and positions behind it, for the session log
-    (and ``cut --verbose``)."""
+    (and ``cut --verbose``). ``sensor_missing``: the sensor's own registration can't run on this Cameo
+    (``driver.cut``), so trying the same job again stops the same way."""
 
-    def __init__(self, msg: str, detail: str | None = None):
+    def __init__(self, msg: str, detail: str | None = None, *, sensor_missing: bool = False):
         super().__init__(msg)
         self.detail = detail
+        self.sensor_missing = sensor_missing
 
 
 class Interrupted(CutError):

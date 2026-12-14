@@ -381,10 +381,13 @@ def test_the_sensor_registers_a_straight_sheet_without_a_scan_and_cuts_on_the_li
     assert (fit["width"], fit["height"]) == (pytest.approx(203, abs=0.1), pytest.approx(279, abs=0.1))
     assert fit["turn"] == pytest.approx(0.0, abs=0.03) and fit["readings"] < 100
     (checked,) = [f for e, f in events if e == "sensor_check"]
-    assert checked["failed"] == [] and 50 <= checked["checked"] <= 70
+    # each mark at two places along it, away from the survey's, and past each leg's end at two
+    assert checked["failed"] == [] and 100 <= checked["checked"] <= 150
     assert any(
         m.startswith("Marks found and checked; the sheet lies square")
-        and m.endswith(f"every mark measures again where the fit puts it ({checked['checked']} readings)")
+        and f"every mark measures again where the fit puts it, at two more places along it ({checked['checked']} "
+        "readings), and the fit goes through the middle of each mark's three measures"
+        in m
         for m in said(events)
     )
     landed(mat, 0.15)
@@ -425,7 +428,9 @@ def test_a_sheet_with_a_leg_missing_stops_in_plain_words():
     ]  # top-right upright leg
     with pytest.raises(session.CutError, match=r"Couldn't find the top-right mark") as e:
         cut_by_sensor(mat)
-    assert "found no top-right L's upright leg within" in e.value.detail
+    # the level leg found, and no upright leg beside it; nor, looked for first, an upright leg anywhere
+    assert "with no upright leg within 2 mm of where it puts one" in e.value.detail
+    assert "the sensor found no level leg within 2.5 mm of" in e.value.detail
     assert not mat.drawn
 
 
@@ -560,12 +565,15 @@ def test_a_line_whose_paper_rises_across_it_by_its_depth_is_not_measured():
     # survey.BALANCE: a faint leg (0.7 of its paper at its darkest, 144 levels deep) under glare rising
     # 250 levels across it within two millimetres stands twice as deep on one side as on the other, and
     # isn't measured. Glare rising 30 levels there moves it 0.04 mm, and 75 levels 0.13 mm: a limit.
-    def ramp(rise: float):
-        return lambda t: rise * 0.5 * (1 + math.erf((t - 0.3) / 0.5))
+    def ramp(rise: float, at: float = 0.3):
+        return lambda t: rise * 0.5 * (1 + math.erf((t - at) / 0.5))
 
     assert survey.own_line(row([(0.0, 1.0)], 400, ink=0.55, glare=ramp(250)), 0.5) is None
     got = survey.own_line(row([(0.0, 1.0)], 400, ink=0.55, glare=ramp(30)), 0.5)
     assert got is not None and got.centre == pytest.approx(0.5, abs=0.08)
+    # A leg at 0.4 of its paper under glare rising 350 levels across its middle stands 2.3 times as deep
+    # on the bright side: measured, it would come out 0.32 mm off. BALANCE alone refuses it.
+    assert survey.own_line(row([(0.0, 1.0)], 400, ink=0.4, glare=ramp(350, 0.6)), 0.5) is None
 
 
 def test_a_square_with_the_pouchs_band_past_one_edge_isnt_measured_from_that_side():
@@ -591,12 +599,13 @@ def test_a_place_that_gave_no_reading_on_the_way_to_an_edge_leaves_it_unknown():
     assert survey.crossing(r, 0.5, -0.75, lambda _u: 300, survey.GAP) is None
 
 
-def test_a_first_look_on_blank_paper_gives_up_after_two_readings():
-    # the paper 6 mm on stands under A2_CONTRAST over the first look (a few levels, a slope of the film)
+def test_a_first_look_on_blank_paper_gives_up_after_four_readings():
+    # the paper 6 mm on stands under A2_CONTRAST over the first look (a few levels, a slope of the film),
+    # and so does the paper 1.25 and 0.75 mm past the far edge of a square whose middle it would be
     n = []
     read = row([], 560, slope=0.002)
     assert survey.own_square_side(lambda t: n.append(t) or read(t), 0.0, read(0.0)) is None
-    assert len(n) == 1
+    assert n == [6.0, 3.75, 3.25]
 
 
 @pytest.mark.parametrize("start", [0.5, 4.5])
@@ -676,10 +685,12 @@ def test_the_square_is_found_from_a_first_look_off_it_and_measured_through_its_m
 def test_a_missing_l_stops_in_a_few_seconds_naming_it():
     # Until 2026-12-14 a missing L cost about 100 readings (19 s) on a2: its other leg was looked for 7
     # mm either side, which reached the paper's edge. Now 2 mm, where the stretch the fit takes allows.
+    # The bottom-left's upright is looked for 6 mm either side, which on a sealed pouch reaches the dark
+    # line at the paper's edge: it is tried as the leg, and its level leg looked for, about 18 readings.
     from a2_sheet import BOX, SHEET_3X3, Laminate
 
     for f in (BOX, SHEET_3X3):
-        for gone, most in (("top-right", 25), ("bottom-left", 45)):
+        for gone, most in (("top-right", 25), ("bottom-left", 60)):
             sheet = Laminate(f, faint={gone: 1.0}, border=True)
             ax, ay = sheet.at
             events, log = record()
@@ -725,7 +736,8 @@ def test_the_sensor_mode_without_the_debug_sensor_says_so_before_reading_anythin
     _, log = record()
     j = card_job()
     with pytest.raises(
-        session.CutError, match=r"debug sensor isn't answering, and --register sensor needs it"
-    ):
+        session.CutError, match=r"fast sensor reading isn't available, and finding the marks with the sensor"
+    ) as e:
         driver.cut(j, mat, log, [driver.default_start(j.frame)], check=True, register="sensor")
     assert b"TB63" not in mat.sent and not mat.drawn
+    assert e.value.sensor_missing and "The Cameo's own scan can find them instead" in str(e.value)

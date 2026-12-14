@@ -23,7 +23,8 @@ cut that went wrong part way, the sheet reloaded), the blade settings, or done. 
 
 After a stop it watches the mat too (cli._after_stop), finding the Cameo again if it went off. A stop
 before anything was cut starts the job again by itself once the sheet is reloaded, and Enter brings
-up ``after_error`` (try again now, a diagnose of the marks, or done). A stop part way through the cut
+up ``after_error`` (try again now, the Cameo's own scan instead after the sensor's registration stopped,
+a diagnose of the marks, or done). A stop part way through the cut
 never starts again by itself: ``after_stop`` offers the cards not cut yet (when the cut knows them),
 the sheet from the start, only some slots, or done.
 """
@@ -79,8 +80,18 @@ PASS = "one more pass on this sheet (rescans, cuts once, no proof)"
 # won't register.
 WONT_REGISTER = (
     "A sheet that won't register: unload it, press it flat onto the mat on a table, and try again. "
-    "Still not: diagnose reads across every mark without a scan, about 4 minutes, and says which one "
-    "reads wrong."
+    "Still not: diagnose reads across every mark without a scan, about 4 minutes, and says where each "
+    "one sits and how it reads."
+)
+# The stop menu's choice of the Cameo's own scan (TB123) in place of the sensor's own registration, and
+# what is said with it when the sensor's fast reading isn't there at all. Only ever the operator's choice:
+# on 2026-11-11 a scan the firmware retried passed every check and miscut a sheet (docs/lessons.md).
+SCAN = "register with the Cameo's own scan instead (its frame is checked before anything is cut)"
+NO_SENSOR = (
+    "This Cameo's fast sensor reading isn't available, so the sensor can't find the marks itself. The "
+    "Cameo's own scan can: it registers the sheet, and the slow sensor reading checks every mark against "
+    "its frame first, about a minute longer. A scan once miscut a sheet whose marks then read right "
+    "(2026-11-11): a proof cut first is the safe way."
 )
 
 
@@ -303,17 +314,25 @@ def after_cut(sheet: int, proof: bool = False, slots: bool = True, next_sheet: b
     )
 
 
-def after_error(sheet: int, diagnose: bool = False) -> str:
+def after_error(sheet: int, diagnose: bool = False, scan: bool = False, no_sensor: bool = False) -> str:
     """After a stop before anything was cut (marks not found, proof stopped, the Cameo gone), when the
-    operator pressed Enter instead of reloading the sheet: "retry", "diagnose" (with ``diagnose``,
-    after WONT_REGISTER: the Cameo answered, so its sensor can read the marks) or "done"."""
-    if diagnose:
+    operator pressed Enter instead of reloading the sheet: "retry", "scan" (with ``scan``: the job
+    registered with the sensor, and the Cameo's own scan can try instead, SCAN), "diagnose" (with
+    ``diagnose``, after WONT_REGISTER: the Cameo answered, so its sensor can read the marks) or "done".
+    ``no_sensor``: the sensor's fast reading isn't there, so trying the same job again can't help: NO_SENSOR
+    is said instead, and the scan comes first."""
+    if no_sensor:
+        print(NO_SENSOR)
+    elif diagnose:
         print(WONT_REGISTER)
+    choices = [Choice("try again now: same job", "retry")]
+    if scan:
+        choices.insert(0 if no_sensor else 1, Choice(SCAN, "scan"))
     return _select(
         f"Sheet {sheet} stopped, nothing cut:",
         [
-            Choice("try again now: same job", "retry"),
-            *([Choice(MODES["diagnose"], "diagnose")] if diagnose else []),
+            *choices,
+            *([Choice(MODES["diagnose"], "diagnose")] if diagnose and not no_sensor else []),
             Choice("done", "done"),
         ],
     )

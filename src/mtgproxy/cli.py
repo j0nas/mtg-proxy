@@ -866,15 +866,28 @@ def _after_stop(o: cutting.CutOptions, sheet: int, e: cutting.CutError) -> cutti
     watched first, and a Cameo that went off or out of reach is looked for until it answers. With
     nothing cut, the same job starts again once the sheet is out and back in (a proof's next round
     on the next target), and the menu also offers a diagnose of the marks (the job with
-    ``diagnose``; cut_flow comes back here after it). After part of the cut nothing starts by
+    ``diagnose``; cut_flow comes back here after it) and, when the sensor's own registration stopped,
+    the Cameo's own scan instead (the job with ``register="scan"``). Where the sensor's fast reading
+    isn't on this Cameo at all, the menu comes at once. After part of the cut nothing starts by
     itself: the menu offers the cards not cut yet, when the cut knows them. Enter or Ctrl-C while it
     waits brings up the menu."""
+    by_sensor = o.check and o.register == "sensor" and not (o.diagnose or o.probe or o.sense or o.dry_run)
+    if e.stage == "machine" and e.sensor_missing and by_sensor:
+        # The sensor's fast reading isn't on this Cameo: the same job stops the same way after a reload,
+        # so the menu comes at once, with the Cameo's own scan first. The operator's choice, never the
+        # cut's: a scan once miscut a sheet (2026-11-11).
+        pick = cutmenu.after_error(sheet, scan=True, no_sensor=True)
+        return {"retry": o, "scan": replace(o, register="scan")}.get(pick)
     if _await_mat(o, sheet, e) and e.stage == "machine":
         return o
     if e.stage == "machine":
         # The Cameo answered, so its sensor can read across the marks for a sheet that won't register.
-        pick = cutmenu.after_error(sheet, diagnose=not (e.lost or o.diagnose or o.probe or o.sense))
-        return {"retry": o, "diagnose": replace(o, diagnose=True)}.get(pick)
+        pick = cutmenu.after_error(
+            sheet, diagnose=not (e.lost or o.diagnose or o.probe or o.sense), scan=by_sensor and not e.lost
+        )
+        return {"retry": o, "diagnose": replace(o, diagnose=True), "scan": replace(o, register="scan")}.get(
+            pick
+        )
     # The proof was answered y before anything was cut, and an --svg's folds stay scored.
     again = replace(o, proof=False, scores=o.scores and not e.scored)
     pick = cutmenu.after_stop(sheet, e.left, slots=o.svg is None)

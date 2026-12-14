@@ -1,46 +1,59 @@
-"""The check after the sensor's fit, on the debug sensor (a2): every mark measured again where the fit
-puts it, with the survey's own method, and the fit refused where a mark measures more than
-``sensing.A2_CHECK_TOL`` from it, or a leg runs on past its end (``driver.check_a2``).
+"""The check after the sensor's fit, on the debug sensor (a2): every mark measured again at two places
+along it, away from where the survey measured it, with the survey's own method, and the fit refused where
+a place measures more than ``sensing.A2_CHECK_TOL`` from it, the two places disagree by as much, an L's
+legs measure unlike each other, or a leg runs on past its end (``driver.check_a2``).
 
 Three marks give the fit six numbers and it has six, so it passes through whatever the survey measured:
 a mark misfound by a millimetre shows only as 0.35-0.5 % of stretch or 0.2-0.29° of shear. So the check
 is tested on single marks misfound, each mark on each axis, not only on whole frames shifted, under every
 condition the simulator has (``a2_sheet.conditions``: patches, slopes, glare, bumps, steps, a blurred
 spot, noise, faint marks). Until 2026-12-14 the check judged brightness at fixed points: it passed a
-frame 1-1.25 mm off on a patchy sheet, and every single mark misfound by a millimetre."""
+frame 1-1.25 mm off on a patchy sheet, and every single mark misfound by a millimetre. Then, the same day,
+it measured each mark again where the survey had: a speck of print beside a leg, taken for it, measured
+the same there and passed (a review's simulator: the fit's corners 2.2 mm off)."""
 
+import re
 from dataclasses import replace
 
 import pytest
 
+import a2_sheet
 from a2_sheet import BOX, SHEET_3X3, WITHIN_015, Laminate, cards, conditions
-from mtgproxy.cameo import driver, proof, sensing, session, survey
+from mtgproxy.cameo import driver, proof, reading, sensing, session, survey
 from test_cameo_survey import record
 
 FRAMES = {"deck box": BOX, "3x3": SHEET_3X3}
 
 
 class Sensor:
-    def __init__(self, sheet: Laminate):
-        self.sheet, self.read = sheet, []
+    def __init__(self, sheet: Laminate, blank=None):
+        self.sheet, self.read, self.blank = sheet, [], blank
 
-    def sense(self, y: float, x: float) -> tuple[int, str]:
-        level = self.sheet.level(x, y)
+    def reaches(self, x: float) -> bool:
+        return x - reading.SENSOR_RIGHT >= reading.HEAD_LEFT_LIMIT
+
+    def sense(self, y: float, x: float) -> tuple[int | None, str | None]:
+        if not self.reaches(x):  # as reading.DebugSensor does
+            raise reading.too_far_left(x)
         self.read.append((x, y))
+        if self.blank and self.blank(x, y):
+            return None, "  ?"
+        level = self.sheet.level(x, y)
         return level, f"{level:5d}"
 
 
 class Machine:
-    def __init__(self, sheet: Laminate):
-        self.sensor = Sensor(sheet)
+    def __init__(self, sheet: Laminate, blank=None):
+        self.sensor = Sensor(sheet, blank)
 
 
-def checked(sheet: Laminate, fit: session.Fit, checks=None) -> tuple[list[str], list, Machine]:
-    """What the check refuses through ``fit``, its log, and the machine it read."""
+def checked(sheet: Laminate, fit: session.Fit, blank=None):
+    """What the check refuses through ``fit`` (its lines), its log, the machine it read, and what it
+    returned. ``blank(x, y)``: where a reading gives no number."""
     events, log = record()
-    machine = Machine(sheet)
-    failed = driver.check_a2(machine, replace(sheet.f, fit=fit), log, checks)
-    return failed, events, machine
+    machine = Machine(sheet, blank)
+    result = driver.check_a2(machine, replace(sheet.f, fit=fit), log)
+    return [str(r) for r in result.refused], events, machine, result
 
 
 MARKS = {"square x": "top-left", "square y": "top-left", "tr x": "top-right", "tr y": "top-right"}
@@ -80,30 +93,46 @@ def sheet_for(f: session.Frame, condition: str, **kw) -> Laminate:
 @pytest.mark.parametrize("condition", conditions(BOX))
 def test_a_right_frame_passes_whatever_the_film_does(f, condition):
     sheet = sheet_for(f, condition)
-    failed, events, _ = checked(sheet, sheet.fit())
+    failed, events, _, result = checked(sheet, sheet.fit())
     assert failed == []
-    measures = [fields for e, fields in events if e == "check"]
-    assert len(measures) == 6  # the square across and down, and four legs
+    measures = [fields for e, fields in events if e == "check_a2"]
+    assert len(measures) == 12  # the square across and down, and four legs, each at two places
     # each mark measures again within 0.1 mm of where it lies (a2_sheet.WITHIN_015: 0.15)
     most = 0.15 if condition in WITHIN_015 else 0.1
-    assert all(abs(m["measured"] - m["fitted"]) <= most for m in measures), measures
+    measured = [m for m in measures if m["measured"] is not None]
+    assert all(abs(m["measured"] - m["fitted"]) <= most for m in measured), measures
+    # Glare rising across a leg by more than its depth near its corner, where these ramps centre, is
+    # measured at neither place by the survey's rules; the other place measures it.
+    assert len(measured) == 12 or condition in RAMPS, measures
+    assert all(len(v) >= 1 for v in result.offs.values()) and len(result.offs) == 6
 
 
-def test_the_check_takes_the_head_past_each_mark_once_and_reads_about_sixty_times():
-    sheet = Laminate()
-    _, events, machine = checked(sheet, sheet.fit())
-    order = [(fields["mark"], fields["what"]) for e, fields in events if e == "check"]
-    assert order == [
-        ("top-left", "the square across"),
-        ("top-left", "the square down"),
-        ("top-right", "the vertical leg"),
-        ("top-right", "the horizontal leg"),
-        ("bottom-left", "the vertical leg"),
-        ("bottom-left", "the horizontal leg"),
+RAMPS = {"glare on one side of each mark", "glare from below, lifted"}
+
+
+def test_the_check_measures_each_mark_at_two_places_away_from_the_surveys():
+    # The survey measures the square through its middle row and column, each leg halfway along it: the
+    # check measures 1.25 mm either side of the square's middle, each leg 1.75 mm from its corner and
+    # 1.5 mm short of its end, so that a speck of print the survey took for a mark isn't under either.
+    sheet = Laminate(SHEET_3X3)
+    _, events, machine, _ = checked(sheet, sheet.fit())
+    at = [
+        (fields["mark"], fields["what"], fields["place"], fields["x"], fields["y"])
+        for e, fields in events
+        if e == "check_a2"
     ]
+    f = SHEET_3X3
+    assert at[:4] == [
+        ("top-left", "the square across", "above its middle", 6.0, 10.25),
+        ("top-left", "the square across", "below its middle", 6.0, 12.75),
+        ("top-left", "the square down", "left of its middle", 4.75, 11.5),
+        ("top-left", "the square down", "right of its middle", 7.25, 11.5),
+    ]
+    assert ("bottom-left", "the vertical leg", "near its corner", f.inset, f.top + f.height - 1.75) in at
+    assert ("bottom-left", "the vertical leg", "near its end", f.inset, f.top + f.height - 4.5) in at
     tl = [x < 148 and y < 105 for x, y in machine.sensor.read]  # the head leaves the top-left once
     assert tl == sorted(tl, reverse=True)
-    assert 50 <= len(machine.sensor.read) <= 70
+    assert 100 <= len(machine.sensor.read) <= 150
 
 
 # --- a wrong frame fails --------------------------------------------------------------------------
@@ -128,7 +157,7 @@ SHIFTS = [
 def test_a_frame_shifted_three_quarters_of_a_millimetre_or_more_fails(f, condition):
     sheet = sheet_for(f, condition)
     for shift in SHIFTS:
-        failed, _, _ = checked(sheet, sheet.fit(shift))
+        failed, _, _, _ = checked(sheet, sheet.fit(shift))
         assert failed, (shift, failed)
 
 
@@ -143,7 +172,7 @@ def test_one_mark_misfound_three_quarters_of_a_millimetre_or_more_fails_and_is_n
     # only measuring that mark again shows it, and only that mark fails.
     sheet = sheet_for(f, condition)
     for d in MISFINDS:
-        failed, _, _ = checked(sheet, misfit(sheet, which, d))
+        failed, _, _, _ = checked(sheet, misfit(sheet, which, d))
         assert {line.split(",")[0] for line in failed} == {MARKS[which]}, (d, failed)
 
 
@@ -159,12 +188,95 @@ def test_the_tolerance_passes_a_quarter_of_a_millimetre_and_refuses_half_a_milli
         assert checked(sheet, misfit(sheet, which, d))[0], d
 
 
-def test_a_misfound_leg_says_how_far_off_it_measures():
+def test_a_misfound_leg_says_how_far_off_it_measures_at_each_place():
     sheet = Laminate(SHEET_3X3)
-    failed, _, _ = checked(sheet, misfit(sheet, "tr x", 1.0))
+    failed, _, _, _ = checked(sheet, misfit(sheet, "tr x", 1.0))
     assert failed == [
-        "top-right, the vertical leg: measures 1.00 mm left of where the fit puts it (0.35 mm passes)"
+        "top-right, the vertical leg: measures 1.00 mm left of where the fit puts it near its corner "
+        "(0.35 mm passes)",
+        "top-right, the vertical leg: measures 1.00 mm left of where the fit puts it near its end "
+        "(0.35 mm passes)",
     ]
+
+
+SPECK = 0.8  # mm across
+
+
+def speck(f: session.Frame, which: str, d: float, shade: float = 0.3) -> tuple:
+    """A speck of print SPECK across ``d`` mm beside a leg, on the row (or column) the survey measures
+    it on, halfway along it: art for ``Laminate``."""
+    a, r = f.length / 2, SPECK / 2
+    x, y = {
+        "bl x": (f.inset + d, f.top + f.height - a),
+        "bl y": (f.inset + a, f.top + f.height + d),
+        "tr x": (f.inset + f.width + d, f.top + a),
+        "tr y": (f.inset + f.width - a, f.top + d),
+    }[which]
+    return (((x - r, y - r, x + r, y + r), shade),)
+
+
+@pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
+@pytest.mark.parametrize("which", ["bl x", "bl y", "tr x", "tr y"])
+@pytest.mark.parametrize("d", [2.2, -2.2, 1.5])
+def test_a_fit_through_a_speck_beside_a_leg_is_refused(f, which, d):
+    # A review's simulator (2026-12-14): the survey took a speck 0.8 mm across, 2.1-2.2 mm right of the
+    # 3x3's bottom-left upright on its search row, for the leg, and the check, measuring it again there,
+    # passed a fit whose corners cut 2.2 mm off. Measured at two other places along the leg, the speck
+    # isn't there and the leg is: the fit is refused, naming that mark.
+    sheet = Laminate(f, art=speck(f, which, d))
+    fit = misfit(sheet, which, d)
+    failed, _, _, _ = checked(sheet, fit)
+    assert failed and {line.split(",")[0] for line in failed} == {MARKS[which]}, failed
+    assert checked(sheet, sheet.fit())[0] == []
+
+
+def reprinted(f: session.Frame, mark: str, upright: bool, boxes: tuple, **kw) -> Laminate:
+    """A sheet whose ``mark`` L has its upright (or level) leg printed as ``boxes`` (x0, y0, x1, y1, page
+    mm) in black ink instead."""
+    sheet = Laminate(f, **kw)
+    legs = [i for i, (name, _) in enumerate(a2_sheet.marks(f)) if name == mark]
+    del sheet.boxes[legs[0] if upright else legs[1]]
+    sheet.boxes += [(box, a2_sheet.INK / a2_sheet.PAPER) for box in boxes]
+    return sheet
+
+
+def test_a_leg_whose_two_places_disagree_is_refused():
+    # Each place within the tolerance of the fit, but the two 0.5 mm apart: a jog in the print, or a
+    # streak at one of them. The leg isn't one line, and no place on it is to be trusted.
+    f = BOX
+    x, y0 = f.inset + f.width, f.top
+    half, jog = f.thickness / 2 + a2_sheet.SPREAD, 0.5
+    sheet = reprinted(
+        f,
+        "top-right",
+        True,
+        (
+            (x - half, y0 - half, x + half, y0 + 1.0),  # its corner where it was
+            (x - half - jog / 2, y0 + 1.0, x + half - jog / 2, y0 + 4.7),  # then jogged left and right
+            (x - half + jog / 2, y0 + 4.7, x + half + jog / 2, y0 + f.length + a2_sheet.SPREAD),
+        ),
+    )
+    failed, _, _, _ = checked(sheet, sheet.fit())
+    assert len(failed) == 1 and re.fullmatch(
+        r"top-right, the vertical leg: measures 0\.4\d mm apart at two places along it \(0\.35 mm passes\)",
+        failed[0],
+    ), failed
+
+
+def test_an_l_whose_legs_measure_unlike_is_refused():
+    # Glare with a sharp edge along a faint leg leaves a sliver of it that measures as a line 0.5-0.8 mm
+    # wide, its middle 0.3-0.55 mm off (a review's simulator): an L's two legs measure alike (the logged
+    # loads' narrower leg at least 0.78 of its wider), a sliver doesn't. Here the level leg printed 0.5
+    # mm wide, where it lies, seen through a spot as sharp as the logs' sharpest edges (0.18 mm).
+    f = BOX
+    x, y = f.inset + f.width, f.top
+    sharp = {"blur": lambda x, y: 0.4}
+    sheet = reprinted(
+        f, "top-right", False, ((x - f.length - a2_sheet.SPREAD, y - 0.25, x, y + 0.25),), **sharp
+    )
+    failed, _, _, _ = checked(sheet, sheet.fit())
+    assert len(failed) == 1 and failed[0].startswith("top-right, its legs: they measure"), failed
+    assert checked(Laminate(f, **sharp), sheet.fit())[0] == []
 
 
 # --- what isn't a mark ------------------------------------------------------------------------------
@@ -195,7 +307,7 @@ def test_a_frame_on_the_pouch_the_papers_edge_or_a_cards_print_fails(f, conditio
         if isinstance(fit_kw, str)
         else sheet.fit(**fit_kw)
     )
-    failed, _, _ = checked(sheet, fit)
+    failed, _, _, _ = checked(sheet, fit)
     assert failed and (mark is None or mark in {line.split(",")[0] for line in failed}), failed
 
 
@@ -210,8 +322,8 @@ def test_a_leg_taken_on_the_sealed_borders_line_fails_where_the_line_runs_on(f, 
     g = replace(f, page_w=f.page_w - nearer)
     sheet = Laminate(g, border=True)
     edge = g.page_w + 0.2 - (f.inset + f.width) if which == "tr x" else -0.2 - f.top  # the line's middle
-    failed, _, _ = checked(sheet, misfit(sheet, which, edge))
-    assert any("runs on 1.5 mm past its end" in line for line in failed), failed
+    failed, _, _, _ = checked(sheet, misfit(sheet, which, edge))
+    assert any("runs on 1.5 and 2.5 mm past its end" in line for line in failed), failed
 
 
 def test_a_line_that_runs_on_past_a_legs_end_fails_on_a_right_fit():
@@ -219,23 +331,58 @@ def test_a_line_that_runs_on_past_a_legs_end_fails_on_a_right_fit():
     f = BOX
     x, y = f.inset + f.width, f.top + f.length
     sheet = Laminate(f, art=(((x - 0.575, y, x + 0.575, y + 12.0), 0.17),))
-    failed, _, _ = checked(sheet, sheet.fit())
+    failed, _, _, _ = checked(sheet, sheet.fit())
     assert len(failed) == 1 and failed[0].startswith("top-right, the vertical leg: a line runs on")
     assert checked(Laminate(f), Laminate(f).fit())[0] == []
 
 
-# --- some marks only ---------------------------------------------------------------------------
-
-
-def test_given_only_one_ls_legs_it_measures_those():
-    # driver.held passes sensing.legs(frame): until 2026-12-14 a2's check needed each mark's paper
-    # points among its checks and refused a right frame given only the legs
-    sheet = Laminate(SHEET_3X3)
-    legs = sensing.legs(SHEET_3X3)
-    failed, events, _ = checked(sheet, sheet.fit(), legs)
-    assert failed == []
-    assert [(fields["mark"], fields["what"]) for e, fields in events if e == "check"] == [
-        ("top-right", "the vertical leg"),
-        ("top-right", "the horizontal leg"),
+@pytest.mark.parametrize("dip", [0.4, 0.5])
+def test_a_dip_in_the_paper_at_one_place_past_a_faint_legs_end_is_no_line(dip):
+    # A faint leg stands out little, so a dip in the paper of half its depth or so at one place past its
+    # end refused a right fit (a review, 2026-12-14). A line runs on at both places, 1.5 and 2.5 mm on.
+    f = BOX
+    x, y = f.inset + f.width, f.top + f.length + sensing.LEG_END
+    blot = (((x - 0.4, y - 0.4, x + 0.4, y + 0.4), 1 - dip),)
+    sheet = Laminate(f, faint={"top-right": 0.62}, art=blot)
+    failed, events, _, _ = checked(sheet, sheet.fit())
+    assert failed == [], failed
+    (tr,) = [
+        fl
+        for e, fl in events
+        if e == "check_a2_mark" and fl["mark"] == "top-right" and "vertical" in fl["what"]
     ]
-    assert checked(sheet, misfit(sheet, "tr y", 1.0), legs)[0]
+    assert tr["end_depths"][0] > sensing.END_DEPTH  # it would have refused on the one place
+
+
+def test_no_reading_past_a_legs_end_refuses_the_fit_as_the_link():
+    # A reading that gave no number means nothing: the end can't be judged, so the fit isn't passed.
+    f = BOX
+    end_y = f.top + f.length + sensing.LEG_END
+    sheet = Laminate(f)
+    blank = lambda x, y: abs(y - (sheet.at[1] + end_y)) < 0.01  # noqa: E731
+    failed, _, _, result = checked(sheet, sheet.fit(), blank)
+    assert failed == ["top-right, the vertical leg: a reading past its end gave no number"]
+    assert {r.kind for r in result.refused} == {"no reading"}
+    err = driver.refused(result.refused, "found")
+    assert str(err).startswith("The Cameo's sensor gave no reading by the top-right corner")
+
+
+def test_a_reading_with_no_number_on_a_mark_is_said_as_the_link():
+    sheet = Laminate(BOX)
+    sx = sheet.at[0] + BOX.inset + proof.SQUARE / 2
+    blank = lambda x, y: abs(x - sx) < 1.5 and y < 30  # noqa: E731
+    failed, _, _, result = checked(sheet, sheet.fit(), blank)
+    assert failed and {r.kind for r in result.refused} == {"no reading"}
+    assert str(driver.refused(result.refused, "found")).startswith(
+        "The Cameo's sensor gave no reading by the top-left"
+    )
+
+
+def test_a_place_past_the_sensors_reach_is_unknown_not_a_stop():
+    # A fit that puts the bottom-left upright 2 mm left of a sheet lying near the mat's left edge sends the
+    # check's search past the head's reach: unknown, and the fit refused, where it stopped the run saying
+    # the sheet lay too far left.
+    f = SHEET_3X3
+    sheet = Laminate(f, at=(-0.2, 8.0))
+    failed, _, _, _ = checked(sheet, misfit(sheet, "bl x", -2.0))
+    assert failed and {line.split(",")[0] for line in failed} == {"bottom-left"}, failed

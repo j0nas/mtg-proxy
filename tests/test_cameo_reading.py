@@ -2,9 +2,11 @@
 this driver sends may hold a lowercase letter (protocol.UNLOCK opens a set where `q` and `m` never
 return)."""
 
+from dataclasses import replace
+
 import pytest
 
-from mtgproxy.cameo import driver, protocol, reading, session
+from mtgproxy.cameo import driver, proof, protocol, reading, sensing, session
 from test_cameo_placement import FRAME, Sheet, inked, job, said
 
 PAPER, INK = 580, 100  # a2 on laminated glossy paper: 545-615, and 65-160 on the square and legs
@@ -274,7 +276,9 @@ def test_a_square_under_glare_lying_off_is_hunted_against_the_paper_past_each_re
 
     sheet = Patchy(at=(3.0, 9.0), gain=0.6, offset=275)
     record = run(sheet)
-    assert [f["level"] for e, f in record if e in ("placement", "placement paper")] == [232, 232]
+    # the middle, the paper 6 mm right of it, and (that standing no higher) the paper just past the edge
+    # of a square whose middle it would be (sensing.BESIDE_NEAR)
+    assert [f["level"] for e, f in record if e in ("placement", "placement paper")] == [232, 232, 232]
     (located,) = [f for e, f in record if e == "located"]
     assert any(e == "hunt" for e, _ in record)
     assert located["paper_at"] == pytest.approx((3.0, 9.0), abs=0.2) and cut_once(sheet)
@@ -351,7 +355,9 @@ def test_another_firmware_keeps_tb63_and_says_so_without_opening_the_debug_set()
     record = run(sheet)
     assert b"FPGRFCC1" not in sheet.sent and b"a2" not in sheet.sent and cut_once(sheet)
     assert any(
-        m.startswith("This Cameo firmware is new to the sensor's fast reading")
+        m.startswith(
+            "The Cameo's fast sensor reading isn't available: the marks are checked with the slow one"
+        )
         and "the fast reading is only verified on firmware V1.04" in m
         for m in said(record)
     )
@@ -411,3 +417,66 @@ def test_a_reading_with_no_number_on_the_squares_edge_is_unknown_not_paper():
     (located,) = [f for e, f in record if e == "located"]
     assert any(e == "hunt" for e, _ in record)
     assert located["paper_at"] == pytest.approx((3.0, 3.0), abs=0.2) and cut_once(sheet)
+
+
+def test_a_reading_with_no_number_on_the_way_to_the_squares_top_or_left_edge_is_unknown():
+    # ``measure`` halves its way from a hunt's hit to the square's top and left edges: a reading there that
+    # gave no number is no edge, where counted as paper it put the edge there
+    class Gap(A2Sheet):
+        def write(self, data: bytes) -> None:
+            n = len(self.pending)
+            super().write(data)
+            if len(self.pending) > n and self.light and self.unlocked:
+                y, x = self.g9
+                px, py = x + reading.SENSOR_RIGHT - self.at[0], y - self.at[1]
+                if abs(px - (7.5 - proof.SQUARE / 2)) < 0.1 and abs(py - 7.5) < 0.1:  # its first halving
+                    self.pending[-1] = b"  ERR\x03"
+
+    sheet = Gap()
+    sheet.light = sheet.unlocked = True
+    s = session.Session(sheet, session.SessionLog(None))
+    s.sensor = reading.DebugSensor(s)
+    assert driver.measure(s, replace(FRAME, paper_at=(3.0, 3.0)), session.SessionLog(None), PAPER) is None
+
+
+def test_ink_before_the_survey_stands_a2_contrast_levels_under_the_paper_beside_it():
+    # sensing.A2_CONTRAST (40): repeat readings of one point differ by 2-7 levels, the faintest logged
+    # mark stood 74 under its paper. Nothing shallower is ink, on any paper level.
+    for paper in (232, 580, 616):
+        assert sensing.A2_SCALE.reads(paper - 40, paper) is True
+        assert sensing.A2_SCALE.reads(paper - 39, paper) is False
+    assert sensing.A2_SCALE.reads(None, 580) is None and sensing.A2_SCALE.reads(300, None) is None
+
+
+class BandAboveA2Sheet(A2Sheet):
+    """A landscape sheet loaded portrait whose square, as loaded, lies 7.5 mm below the paper's top edge
+    with the pouch's dark band (120) from 3 mm above it: the paper beside it is the paper below it."""
+
+    def a2_level(self, px: float, py: float) -> int:
+        tx, ty = FRAME.page_h - 7.5, 7.5
+        if abs(px - tx) <= 2.5 and abs(py - ty) <= 2.5:
+            return INK
+        return 120 if py < ty - 3.0 else PAPER
+
+
+def test_the_portrait_square_is_judged_against_the_paper_below_it_as_loaded():
+    # sensing.turned_beside: BESIDE right of the square on the page, which lies BESIDE below it as the
+    # sheet is loaded. Above it lies the paper's edge, which no square stands out against.
+    sheet = BandAboveA2Sheet()
+    with pytest.raises(session.CutError, match=r"The sheet lies portrait"):
+        run(sheet)
+    t = sensing.turned(FRAME)
+    beside = sensing.turned_beside(t)
+    assert (beside.x, beside.y) == (t.x, t.y + sensing.BESIDE)
+
+
+def test_diagnose_reads_the_marks_with_a2_where_the_cut_does():
+    # Until 2026-12-14 diagnose read TB63 only and judged by TB63's levels, while every cut registered on
+    # a2 and its stops sent operators to it. It reads a2 where the Cameo has it, as the cut does.
+    sheet = A2Sheet()
+    seen, flat = driver.diagnose(replace(FRAME, paper_at=(3.0, 3.0)), sheet, session.SessionLog(None))
+    assert sheet.unlocked and b"TB63" not in bytes(sheet.sent)
+    assert all(s.scale is sensing.A2_SCALE for s in seen) and flat.scale is sensing.A2_SCALE
+    sx, sy = (s.shift for s in seen[:2])
+    assert sx == pytest.approx(0.0, abs=0.5) and sy == pytest.approx(0.0, abs=0.5)
+    assert seen[0].peak == INK and seen[0].paper == PAPER

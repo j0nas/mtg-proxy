@@ -40,35 +40,33 @@ HEAD_LEFT_LIMIT = -17.5
 SETTLE_S = 0.05  # the light's rise before a first reading
 
 
+class Unavailable(Exception):
+    """The fast reading can't be used on this Cameo: its firmware isn't the one it is verified on, or
+    ``a2`` didn't answer with a number. The message says which, for the session log."""
+
+
 class DebugSensor:
-    """The sensor. ``open`` unlocks the debug set and leaves the light on, or returns None (and says
-    so) where the set isn't verified or doesn't answer, and the caller keeps TB63; ``off`` ends it."""
+    """The sensor. ``open`` unlocks the debug set and leaves the light on, or raises Unavailable where the
+    set isn't verified or doesn't answer: the caller says what that means for the job (``driver.cut``:
+    the sensor's own registration stops, the scan's checks read TB63 instead); ``off`` ends it."""
 
     def __init__(self, s: Session):
         self.s = s
         self.reads = 0
 
     @classmethod
-    def open(cls, s: Session, firmware: str) -> DebugSensor | None:
+    def open(cls, s: Session, firmware: str) -> DebugSensor:
         if p.DEBUG_FIRMWARE not in firmware:
-            s.log.warn(
-                "This Cameo firmware is new to the sensor's fast reading: using the slow one, so the mark "
-                "checks take minutes longer",
-                f"the fast reading is only verified on firmware {p.DEBUG_FIRMWARE}, this is {firmware!r}: TB63",
+            raise Unavailable(
+                f"the fast reading is only verified on firmware {p.DEBUG_FIRMWARE}, this is {firmware!r}"
             )
-            return None
         sensor = cls(s)
         s.send(p.UNLOCK)
         sensor.on()
         level = p.number(s.query(p.debug(p.SENSOR_READ), timeout=3))
         if level is None:
             sensor.off()
-            s.log.warn(
-                "The Cameo's fast sensor reading didn't answer: using the slow one, so the mark checks take "
-                "minutes longer",
-                "the fast reading (a2) didn't answer with a number: TB63",
-            )
-            return None
+            raise Unavailable("the fast reading (a2) didn't answer with a number")
         s.log("a2_open", level=level, firmware=firmware)
         return sensor
 
@@ -89,14 +87,21 @@ class DebugSensor:
         reply as it came. The head goes SENSOR_RIGHT mm left of ``x`` to put the sensor there."""
         head = x_mm - SENSOR_RIGHT
         if head < HEAD_LEFT_LIMIT:
-            raise CutError(
-                "The sheet lies too far left for the sensor to reach its left marks. Nothing was cut.\n"
-                "Put the paper a few millimetres further right on the mat, reload and try again.",
-                f"the sensor can't reach {x_mm:g} mm in on the mat: its head would go {-head:.1f} mm left of "
-                f"the mat's zero, past the {-HEAD_LEFT_LIMIT:g} mm it may",
-            )
+            raise too_far_left(x_mm)
         self.s.send_debug(p.head_to(y_mm * G9_ALONG, head * G9_ACROSS))
         self.s.wait_ready(30, poll=0.05)
         reply = self.s.query(p.debug(p.SENSOR_READ), timeout=5)
         self.reads += 1
         return p.number(reply), None if reply is None else reply.decode("latin1").rstrip(p.ETX)
+
+
+def too_far_left(x_mm: float) -> CutError:
+    """The stop for a sheet whose left marks the sensor can't be put over: ``x_mm`` in on the mat lies
+    past the head's HEAD_LEFT_LIMIT, SENSOR_RIGHT mm left of it."""
+    head = x_mm - SENSOR_RIGHT
+    return CutError(
+        "The sheet lies too far left for the sensor to reach its left marks. Nothing was cut.\n"
+        "Put the paper a few millimetres further right on the mat, reload and try again.",
+        f"the sensor can't reach {x_mm:g} mm in on the mat: its head would go {-head:.1f} mm left of "
+        f"the mat's zero, past the {-HEAD_LEFT_LIMIT:g} mm it may",
+    )

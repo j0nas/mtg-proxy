@@ -9,6 +9,7 @@ known distance; a reply that moves with the sheet is a readback we can check aga
 from __future__ import annotations
 
 import math
+import statistics
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -16,9 +17,10 @@ from functools import partial, reduce
 from pathlib import Path
 
 from . import geometry, proof, protocol, sensing, survey
-from .reading import DebugSensor
+from .reading import DebugSensor, Unavailable, too_far_left
 from .session import (
     CutError,
+    Fit,
     Frame,
     Job,
     Progress,
@@ -227,12 +229,21 @@ def cut(
             try:
                 if check and attempt == 0:
                     t_pre = time.monotonic()
-                    s.sensor = DebugSensor.open(s, firmware)
-                    if register == "sensor" and s.sensor is None:
-                        raise CutError(
-                            "The Cameo's debug sensor isn't answering, and --register sensor needs it.\n"
-                            "Rerun with --register scan to find the marks with the Cameo's own scan.",
-                            "the debug sensor is firmware V1.04's, answering a2",
+                    try:
+                        s.sensor = DebugSensor.open(s, firmware)
+                    except Unavailable as e:
+                        if register == "sensor":  # no fallback: the scan miscut once (2026-11-11)
+                            raise CutError(
+                                "This Cameo's fast sensor reading isn't available, and finding the marks with "
+                                "the sensor needs it. Nothing was cut.\nThe Cameo's own scan can find them "
+                                "instead: choose it from the menu, or rerun with --register scan.",
+                                f"{e}; the sensor's own registration (--register sensor) reads a2",
+                                sensor_missing=True,
+                            ) from None
+                        log.warn(
+                            "The Cameo's fast sensor reading isn't available: the marks are checked with the "
+                            "slow one, which takes minutes longer",
+                            f"{e}: TB63",
                         )
                     placed = check_placement(s, job.frame, log)
                     starts = follow(starts, job.frame, placed)  # the square sits off: so does the sheet
@@ -454,28 +465,38 @@ def sensor_registered(s: Session, job: Job, log: SessionLog, slot: int) -> Job:
     """Register the sheet from the sensor's own a2 readings instead of the scan (``--register sensor``):
     survey every mark in the mat's own frame (``survey.survey`` in ``survey.A2_MODE``), fit the page to
     them (refused unless the fit is square and the marks as far apart as printed), then measure every
-    mark again where the fit puts it (``check_a2``), and refuse the fit where one isn't there. The job
-    then goes through the fit: no TB123 runs, so
+    mark again at two other places along it, where the fit puts it there (``check_a2``), and refuse the
+    fit where one isn't there. The job then goes through the fit: no TB123 runs, so
     no transform is installed under the cut's moves, and the fit's coordinates are the plain mat frame
     that ``reading.DebugSensor`` reads in (``Frame.machine``'s fit branch, with the cut offset
     ``job.bias`` added, as the scan path adds it: data/cut_offset.json was measured against TB123's
     frame, so the acceptance cut against the test sheet's printed gauges decides whether it carries
     over, and ``reading.SENSOR_RIGHT`` too). Raises a CutError, nothing cut, on anything unlike the
-    print."""
+    print. A sheet laid so far left that the sensor can't reach the paper left of its square and its
+    bottom-left L stops before the survey, saying so: until 2026-12-14 those readings came back unknown
+    and the stop said it couldn't find the square."""
     sensor = s.sensor
     assert sensor is not None
     f = job.frame
+    where = partial(_on_mat, f)
+    for px, py in (
+        (f.inset - survey.PLATEAU, f.top + proof.SQUARE / 2),
+        (f.inset - survey.OWN_SIDE, f.top + f.height),
+    ):
+        _, mx = where(px, py)
+        if not sensor.reaches(mx):
+            raise too_far_left(mx)
+
+    def read(y: float, x: float) -> int | None:
+        if not sensor.reaches(x):  # a search's far end, past the head's reach: unknown
+            raise survey.OutOfReach
+        return sensor.sense(y, x)[0]
+
     t0 = time.monotonic()
     sensor.on()
     reads0 = sensor.reads
     try:
-        fit = survey.survey(
-            f,
-            lambda y, x: sensor.sense(y, x)[0] if sensor.reaches(x) else None,  # None: out of reach
-            partial(_on_mat, f),
-            log,
-            mode=survey.A2_MODE,
-        )
+        fit = survey.survey(f, read, where, log, mode=survey.A2_MODE)
         found = replace(f, fit=fit)
         t1 = time.monotonic()
         width = math.hypot(*fit.across) * f.width
@@ -496,34 +517,101 @@ def sensor_registered(s: Session, job: Job, log: SessionLog, slot: int) -> Job:
         )
         log.note(found_them)
         reads1 = sensor.reads
-        failed = check_a2(s, found, log)
-        checked = sensor.reads - reads1
+        checked = check_a2(s, found, log)
+        failed = checked.refused
         log(
             "sensor_check",
             readings=sensor.reads - reads0,
-            checked=checked,
-            failed=failed,
+            checked=sensor.reads - reads1,
+            failed=[str(r) for r in failed],
             seconds=round(time.monotonic() - t1, 2),
         )
     finally:
         lights_back(s, slot)
     if failed:
-        # check_marks words each line "<mark>, <what>: ..."
-        marks = list(dict.fromkeys(line.split(",", 1)[0] for line in failed))
-        names = " and ".join(sensing.mark_name(m) for m in marks)
+        raise refused(failed, found_them)
+    first, fit = fit, refined(f, fit, checked.offs)
+    moved = max(math.dist(fit.at(*p), first.at(*p)) for p in corners_of(f))
+    log(
+        "sensor_refit",
+        width=round(math.hypot(*fit.across) * f.width, 3),
+        height=round(math.hypot(*fit.down) * f.height, 3),
+        turn=round(fit.turn(), 3),
+        origin=[round(v, 3) for v in fit.origin],
+        across=[round(v, 6) for v in fit.across],
+        down=[round(v, 6) for v in fit.down],
+        moved=round(moved, 3),
+    )
+    flaw = survey.judge(fit, limits=survey.A2_LIMITS)
+    if flaw:
         raise CutError(
-            f"The sensor found every mark, but a second look didn't find {names} where the first put it. "
-            "Nothing was cut.\nCheck it printed cleanly and the sheet lies flat there, then try again.",
-            f"{found_them}; then "
-            + "; ".join(failed)
-            + "; cut-proxies --diagnose shows what the sensor sees "
-            "at each mark",
+            "The marks the sensor measured don't line up, so it misread one. Nothing was cut.\n"
+            "Check the marks printed cleanly, then reload and try again.",
+            f"{found_them}; measured again, the marks don't fit together: {flaw}",
         )
     log.say(
         f"Marks found and checked; {lying(fit.turn())}",
-        f"{found_them}; every mark measures again where the fit puts it ({checked} readings)",
+        f"{found_them}; every mark measures again where the fit puts it, at two more places along it "
+        f"({sensor.reads - reads1} readings), and the fit goes through the middle of each mark's three "
+        f"measures (it moved {moved:.2f} mm at most)",
     )
-    return replace(job, frame=found)
+    return replace(job, frame=replace(f, fit=fit))
+
+
+def corners_of(f: Frame) -> list[tuple[float, float]]:
+    """The three mark corners, page mm: top-left, top-right, bottom-left."""
+    return [(f.inset, f.top), (f.inset + f.width, f.top), (f.inset, f.top + f.height)]
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One reason ``check_a2`` refuses a fit: ``mark``'s ``what``, and ``kind``: "off" (it measures away
+    from where the fit puts it, or doesn't measure), "unsure" (an L's legs measure unlike each other),
+    "runs on" (a line runs on past a leg's end), or "no reading" (a reading there came back as no
+    number)."""
+
+    mark: str
+    what: str
+    kind: str
+    why: str
+
+    def __str__(self) -> str:
+        return f"{self.mark}, {self.what}: {self.why}"
+
+
+def refused(failed: list[Refusal], found_them: str) -> CutError:
+    """The stop for a fit ``check_a2`` refused, headed by what went wrong: no reading, a mark a second look
+    didn't find where the first put it, an L whose legs don't measure alike, or a line running on past a
+    leg's end."""
+    detail = f"{found_them}; then " + "; ".join(map(str, failed))
+
+    def names(kind: str) -> list[str]:
+        return list(dict.fromkeys(r.mark for r in failed if r.kind == kind))
+
+    if names("no reading"):
+        return sensing.no_reading(names("no reading"), detail)
+    off = " and ".join(sensing.mark_name(m) for m in names("off"))
+    if off:
+        return CutError(
+            f"The sensor found every mark, but a second look didn't find {off} where the first put it. "
+            "Nothing was cut.\nCheck it printed cleanly, with nothing printed or smudged beside it, then "
+            "reload and try again.",
+            detail,
+        )
+    unsure = " and ".join(sensing.mark_name(m) for m in names("unsure"))
+    if unsure:
+        return CutError(
+            f"The sensor found every mark, but couldn't measure {unsure} cleanly: glare or a streak lies "
+            "along it. Nothing was cut.\nReload the sheet, which moves the glare, and try again.",
+            detail,
+        )
+    ends = " and ".join(sensing.mark_name(m) for m in names("runs on"))
+    return CutError(
+        f"The sensor found every mark, but a line runs on past the end of {ends}: the paper's edge or the "
+        "pouch's border, taken for a leg. Nothing was cut.\nCheck the sheet lies straight on the mat, "
+        "then reload and try again.",
+        detail,
+    )
 
 
 def proof_targets(job: Job, log: SessionLog) -> list[proof.Target]:
@@ -582,9 +670,9 @@ def kept_place(
         raise CutError(
             "The Cameo lost its place changing from the scoring blade to the cutting blade: the folds are "
             "scored, nothing else was cut.",
-            f"after the scores the marks no longer read where the scan put them: {'; '.join(lost)}",
+            f"after the scores the marks no longer read where the registration put them: {'; '.join(lost)}",
         )
-    log.say("Marks still in place after the scoring", "the marks still read where the scan put them")
+    log.say("Marks still in place after the scoring", "the marks still read where the registration put them")
 
 
 def check_light_slot(s: Session, log: SessionLog) -> int:
@@ -676,6 +764,14 @@ def check_placement(s: Session, frame: Frame, log: SessionLog) -> Frame:
     log("placement paper", x=side.x, y=side.y, level=paper, reply=reply)
     local = paper if sc.blank(paper) else None
     ink = level if c.reads(level, local, sc) is True else None
+    if ink is None and sc is sensing.A2_SCALE and level is not None:
+        # A glare patch over the square that ends short of BESIDE leaves the paper there dimmer than the
+        # square's lifted ink: the paper just past the square's right edge, on the patch, instead.
+        near = sensing.beside_near(frame)
+        near_paper, reply = read_loaded(s, frame, near)
+        log("placement paper", x=near.x, y=near.y, level=near_paper, reply=reply, near=True)
+        if c.reads(level, near_paper, sc) is True:
+            ink, paper, local = level, near_paper, near_paper
     # Single readings inside the square swing (238-255 on the deck box's sheet): a dim one gets a
     # second try either side. A middle that reads like the paper beside it is off the square, and
     # a try at its edge would pass a sheet lying 2.5 mm off (2026-10-26): that one is looked for.
@@ -748,14 +844,16 @@ def hunt(s: Session, frame: Frame, log: SessionLog, paper: int | None) -> tuple[
     there ``measure`` halves its way to the square's top and left edges. An ink reading that isn't
     the square (the pouch's dark band past the paper's edge) has no paper within a square's width
     above or left of it, so it measures as nothing and the hunt goes on. ``paper`` is blank paper's
-    level near the square; without it the lowest reading so far stands in.
+    level near the square; without it the lowest reading so far stands in (TB63 only).
 
     Before measuring, one reading BESIDE_HIT past the right edge of any square that could hold the
     hit: blank paper there, or the hit isn't the square. Dark there, it is the pouch's band along
     the paper's top edge or paper lifting off the mat, and nine to eleven readings are saved: on
     2026-10-28 a lifting Betor sheet measured ten such hits and hunted for 7 minutes. On the debug sensor
     that reading is taken past every reading, and a reading is a hit only where it stands A2_CONTRAST
-    under it, then measured against it: nothing read elsewhere is its paper (``paper`` goes unused).
+    under it, or under the paper just past the square's right edge when the hit lies right of its middle
+    (``sensing.BESIDE_NEAR``: a glare patch over the square that ends short of the other), then measured
+    against it: nothing read elsewhere is its paper. A grid point past the sensor's reach is skipped.
 
     It replaced rows of readings a millimetre apart, 64 of them at about 4 s each, which took over
     four minutes on 2026-10-26 for a sheet lying 3 mm right: the grid finds a square that far off
@@ -768,33 +866,53 @@ def hunt(s: Session, frame: Frame, log: SessionLog, paper: int | None) -> tuple[
         ((dx, dy) for dx in steps for dy in steps if (dx, dy) != (0.0, 0.0)),
         key=lambda d: (math.hypot(*d), d[1], d[0]),
     )
-    seen: list[int] = []
+    seen: list[int] = []  # TB63: the readings so far, the palest standing in for ``paper``
     for dx, dy in grid:
         pt = replace(c, x=c.x + dx, y=c.y + dy)
+        if not reaches(s, frame, pt):
+            continue
         level, reply = read_loaded(s, frame, pt)
         log("hunt", x=pt.x, y=pt.y, dx=dx, dy=dy, level=level, reply=reply)
-        base = paper if paper is not None else palest(sc, seen)
-        if level is not None:
-            seen.append(level)
-        if level is None or (sc is sensing.TB63 and c.reads(level, base, sc) is not True):
+        if level is None:
             continue
         side = replace(pt, x=pt.x + proof.SQUARE + BESIDE_HIT)
-        beside, reply = read_loaded(s, frame, side)
-        log("hunt", x=side.x, y=side.y, dx=dx, dy=dy, level=beside, reply=reply, beside=True)
         if sc is sensing.A2_SCALE:  # every reading against the paper past the square it may lie in
-            if c.reads(level, beside, sc) is not True:
+            base = None
+            for past in (side, replace(pt, x=pt.x + sensing.BESIDE_NEAR)):
+                beside, reply = read_loaded(s, frame, past)
+                log("hunt", x=past.x, y=past.y, dx=dx, dy=dy, level=beside, reply=reply, beside=True)
+                if c.reads(level, beside, sc) is True:
+                    base = beside
+                    break
+            if base is None:
                 continue
-            base = beside
-        elif beside is not None and sc.inkward(
-            beside, (level + (sc.nominal_paper if base is None else base)) / 2
-        ):
-            continue
+        else:
+            base = paper if paper is not None else palest(sc, seen)
+            seen.append(level)
+            if c.reads(level, base, sc) is not True:
+                continue
+            beside, reply = read_loaded(s, frame, side)
+            log("hunt", x=side.x, y=side.y, dx=dx, dy=dy, level=beside, reply=reply, beside=True)
+            if beside is not None and sc.inkward(
+                beside, (level + (sc.nominal_paper if base is None else base)) / 2
+            ):
+                continue
         right, down = frame.paper_at
         there = replace(frame, paper_at=(right + dx, down + dy))  # its middle on the ink just read
         off = measure(s, there, log, base)
         if off is not None:
             return round(dx + off[0], 2), round(dy + off[1], 2)
     return None
+
+
+def reaches(s: Session, frame: Frame, pt: sensing.Check) -> bool:
+    """The debug sensor can be put over page point ``pt`` on the loaded mat (TB63 always can): a search
+    that runs past the head's reach leaves those places out, where a reading ``read_loaded`` is asked
+    for there stops the run (``reading.too_far_left``)."""
+    if s.sensor is None:
+        return True
+    _, x = frame.on_mat(pt.y, pt.x)
+    return s.sensor.reaches(x)
 
 
 EDGE_HALVINGS = 5  # the square's 5 mm halved five times: each edge to 0.16 mm
@@ -824,6 +942,8 @@ def measure(s: Session, frame: Frame, log: SessionLog, paper: int | None) -> tup
         for _ in range(EDGE_HALVINGS):
             mid = (lo + hi) / 2
             pt = replace(c, x=c.x + mid) if axis == "x" else replace(c, y=c.y + mid)
+            if not reaches(s, frame, pt):  # unknown: no edge measured here
+                return None
             level, reply = read_loaded(s, frame, pt)
             log("measure", edge=axis, x=pt.x, y=pt.y, level=level, reply=reply)
             if level is None:  # unknown, neither paper nor ink: no edge measured here
@@ -929,8 +1049,9 @@ def locate(
         if (lo + hi) / 2 > proof.SQUARE + LIFTED_EDGE:
             # Ink past where a square with ink under its middle can end: the middle reading caught the
             # square's near edge, the sheet 2.5 mm or more off (2026-11-01: 255 out to 5.2 mm, paper
-            # past it at 141), or blank paper reading like ink. Either way the hunt looks round it, and
-            # paper that reads like ink stops the run at the flatness check after it.
+            # past it at 141), or blank paper reading like ink. Either way the hunt looks round it. On
+            # TB63 paper that reads like ink then stops the run at the flatness check; on a2 nothing read
+            # before the survey stops it but a reading with no number (``sensing.Flatness.stop``).
             log.note(
                 f"the square's edge {'right of' if axis == 'x' else 'below'} its middle reads {', '.join(levels)} "
                 f"out to {lo:.1f} mm: looking round it"
@@ -994,7 +1115,6 @@ def check_marks(
     flat: sensing.Flatness,
     checks: list[sensing.Check] | None = None,
     seen: dict[tuple[str, str], int | None] | None = None,
-    scale: sensing.Scale = sensing.TB63,
 ) -> list[str]:
     """After the scan, every ``sensing.checks`` reading (or ``checks``) through the registered frame:
     what failed, one line each, or nothing when the print agrees with the frame; each reading goes
@@ -1005,9 +1125,10 @@ def check_marks(
     paper points read here first (``flat`` read on a2, the debug sensor open on the scan path, judges
     nothing on TB63's scale): where paper reads like ink, so does every spot, and an ink reading proves
     nothing. Every leg also has blank paper read either side of it (``sensing.leg_paper_offset``). The
-    readings are TB63's after the scan's frame; ``scale`` a2, through a fit, is ``check_a2``'s."""
-    if scale is sensing.A2_SCALE:
-        return check_a2(s, frame, log, checks)
+    readings are TB63's, through the registered frame: the scan's, or after the sensor's own fit on a2
+    the fit, for the legs ``held`` reads after a proof cut or the scores (the fit itself is checked by
+    ``check_a2``)."""
+    scale = sensing.TB63
     failed = []
     local: dict[str, int] = {}  # the paper read beside each mark here, when ``flat`` has none on this scale
 
@@ -1081,36 +1202,68 @@ def check_marks(
     return failed
 
 
-def check_a2(
-    s: Session,
-    frame: Frame,
-    log: SessionLog,
-    checks: list[sensing.Check] | None = None,
-) -> list[str]:
-    """``check_marks`` on the debug sensor (a2) through a fit: each mark measured again where the fit
-    puts it, with the survey's own method (``survey.own_square``, ``own_line``), and its middle there
-    against the fit's. The fit has six numbers and three marks give it six, so it goes through whatever
-    the survey measured: a mark the survey misfound by a millimetre shows only here. Each measure starts
-    from where the fit puts the mark, not where the survey started, and measures again until its
-    readings sit on the mark's ink and paper, so a start that misled the survey doesn't mislead this.
-    Each leg must also end where the print says: past its free end, on its centre line, no line as deep
-    as the leg (``sensing.LEG_END``), where the paper's edge, the pouch's sealed border or a card's print
-    run on. ``checks`` names the marks and legs (``sensing.checks`` when None, or ``sensing.legs``); what
-    failed, one line each.
+@dataclass
+class Checked:
+    """What ``check_a2`` found: why it refuses the fit (``refused``, empty when it passes), and each mark's
+    measures, (mark, what) → each place's middle less the fit's there (``offs``, mm along the axis read)."""
 
-    Until 2026-12-14 this read the square's middle and each leg's centre line where the fit put them,
-    and blank paper round each, and passed a mark whose ink read darker than its paper by a share: a
-    frame 1-1.25 mm off passed on a patchy sheet, its paper point 0.25 mm from the ink, and a single
-    mark misfound a millimetre passed under every condition the simulator had (docs/lessons.md)."""
+    refused: list[Refusal]
+    offs: dict[tuple[str, str], list[float]]
+
+
+def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
+    """The check after the sensor's fit on the debug sensor (a2): every mark measured again with the
+    survey's own method (``survey.own_square``, ``own_line``) at two places along it away from where the
+    survey measured it (``sensing.measures``: the square across through rows above and below its middle
+    and down through columns either side, each leg near its corner and near its free end), each where the
+    fit puts the mark there. The fit has six numbers and three marks give it six, so it goes through
+    whatever the survey measured: a mark the survey misfound shows only here. Each place's middle must lie
+    within ``sensing.A2_CHECK_TOL`` of the fit's, and the two places within it of each other. A place
+    where nothing measures (glare rising across a leg by more than its depth, which the survey's rules
+    won't measure through) leaves the mark to the other: a fit off at one place along a straight mark is
+    as far off at the other, and a fit through something that isn't the mark finds it at neither. Each measure
+    starts from where the fit puts the mark, not where the survey started, and measures again until its
+    readings sit on the mark's ink and paper. Each leg must also end where the print says: past its free
+    end, on its centre line, no line as deep as the leg at both of two places (``sensing.LEG_END``),
+    where the paper's edge, the pouch's sealed border or a card's print run on. And an L's two legs, printed
+    alike, measure alike in width (the narrowest at least survey.LEGS_ALIKE of the widest): glare with a sharp
+    edge along a faint leg leaves a sliver of it that measures as a line 0.5-0.8 mm wide, its middle
+    0.3-0.55 mm off (a review's simulator, 2026-12-14), where the logged loads' legs measured 0.76-1.5 mm
+    and an L's narrower leg at least 0.78 of its wider.
+
+    Until 2026-12-14 (e54e8f0) this read the square's middle and each leg's centre line where the fit put
+    them, and blank paper round each, and passed a mark whose ink read darker than its paper by a share:
+    a frame 1-1.25 mm off passed on a patchy sheet, and a single mark misfound a millimetre passed under
+    every condition the simulator had. Then until a review the same day it measured each mark again at
+    the one place the survey had: a speck of print 2.2 mm beside the bottom-left upright, taken for it,
+    measured the same there and passed, the fit's corners 2.2 mm off (docs/lessons.md)."""
     sensor = s.sensor
     assert sensor is not None
-    failed: list[str] = []
+    out: list[Refusal] = []
+    offsets: dict[tuple[str, str], list[float]] = {}
+    widths: dict[str, list[float]] = {}  # each L's legs, every place
+    blank = [0]
 
-    def at(m: sensing.Measure, fixed: float) -> Callable[[float], int | None]:
+    def at(m: sensing.Measure, fixed: float, place: str) -> Callable[[float], int | None]:
         def read(t: float) -> int | None:
             y, x = (fixed, t) if m.axis == "x" else (t, fixed)
+            if not sensor.reaches(x):  # past the head's reach: unknown, and not the sensor's failing
+                log(
+                    "check_read",
+                    mark=m.mark,
+                    what=m.what,
+                    place=place,
+                    x=round(x, 3),
+                    y=round(y, 3),
+                    beyond=True,
+                )
+                return None
             level = sensor.sense(y, x)[0]
-            log("check_read", mark=m.mark, what=m.what, x=round(x, 3), y=round(y, 3), level=level)
+            if level is None:
+                blank[0] += 1
+            log(
+                "check_read", mark=m.mark, what=m.what, place=place, x=round(x, 3), y=round(y, 3), level=level
+            )
             return level
 
         return read
@@ -1120,57 +1273,142 @@ def check_a2(
         my, mx = frame.machine(x, y)
         return (my, mx) if m.axis == "x" else (mx, my)
 
-    for m in sensing.measures(frame, sensing.checks(frame) if checks is None else checks):
-        fixed, fitted = along(m, m.x, m.y)
-        read = at(m, fixed)
-        why: list[str] = []
-        line: survey.Line | None = None
-        if m.end is None:
-            measured = survey.own_square(read, fitted)
-            if measured is None:
-                why.append("no square measures there")
-        else:
-            line = survey.own_line(read, fitted) or survey.own_search(
-                read, fitted, sensing.A2_CHECK_REACH, survey.LEG_WIDTH, survey.LEG_EDGE, survey.A2_MODE
-            )
-            measured = None if line is None else line.centre
-            if line is None:
-                why.append(f"no leg within {sensing.A2_CHECK_REACH:g} mm of where the fit puts it")
-        if measured is not None and abs(measured - fitted) > sensing.A2_CHECK_TOL:
-            off, way = measured - fitted, ("right of", "left of") if m.axis == "x" else ("below", "above")
-            why.append(
-                f"measures {abs(off):.2f} mm {way[0] if off > 0 else way[1]} where the fit puts it "
-                f"({sensing.A2_CHECK_TOL:g} mm passes)"
-            )
-        depth = None
-        if not why and line is not None and m.end is not None:
-            assert line.ink is not None and line.paper is not None
-            efixed, et = along(m, *m.end)
-            past = at(m, efixed)
-            levels = [past(et), past(et - sensing.SIDE), past(et + sensing.SIDE)]
-            if None in levels:
-                why.append("no reading past its end")
+    way = {"x": ("right of", "left of"), "y": ("below", "above")}
+    for m in sensing.measures(frame):
+        refuse: list[tuple[str, str]] = []  # (kind, why)
+        offs: list[float] = []
+        unmeasured: list[str] = []  # places nothing measured at: glare rising across the mark there, say
+        last: survey.Line | None = None
+        for (x, y), place in zip(m.at, m.places, strict=True):
+            fixed, fitted = along(m, x, y)
+            read = at(m, fixed, place)
+            blank0 = blank[0]
+            line: survey.Line | None = None
+            if not m.end:
+                measured = survey.own_square(read, fitted)
             else:
-                mid, a, b = levels
-                depth = round(((a + b) / 2 - mid) / (line.paper - line.ink), 3)
-                if depth > sensing.END_DEPTH:
-                    why.append(
-                        f"a line runs on {sensing.LEG_END:g} mm past its end ({mid} between {a} and {b}, "
-                        f"{depth:.2f} of the leg's own depth): the paper's edge or the pouch's border"
+                line = survey.own_line(read, fitted) or survey.own_search(
+                    read, fitted, sensing.A2_CHECK_REACH, survey.LEG_WIDTH, survey.LEG_EDGE, survey.A2_MODE
+                )
+                measured = None if line is None else line.centre
+                last = line or last
+                if line is not None and not line.clipped:  # paper clipped either side measures it narrower
+                    widths.setdefault(m.mark, []).append(line.width)
+            if measured is None:
+                if blank[0] > blank0:
+                    refuse.append(("no reading", f"a reading {place} gave no number"))
+                elif m.end:
+                    unmeasured.append(
+                        f"no leg within {sensing.A2_CHECK_REACH:g} mm of where the fit puts it {place}"
                     )
-        failed += [f"{m.mark}, {m.what}: {w}" for w in why]
+                else:
+                    unmeasured.append(f"no square measures where the fit puts it {place}")
+            else:
+                off = measured - fitted
+                offs.append(off)
+                if abs(off) > sensing.A2_CHECK_TOL:
+                    refuse.append(
+                        (
+                            "off",
+                            f"measures {abs(off):.2f} mm {way[m.axis][0 if off > 0 else 1]} where the fit puts "
+                            f"it {place} ({sensing.A2_CHECK_TOL:g} mm passes)",
+                        )
+                    )
+            log(
+                "check_a2",
+                mark=m.mark,
+                what=m.what,
+                axis=m.axis,
+                place=place,
+                x=round(x, 3),
+                y=round(y, 3),
+                fitted=round(fitted, 3),
+                measured=None if measured is None else round(measured, 3),
+                width=None if line is None else round(line.width, 3),
+            )
+        if not offs:  # neither place measured: nothing there is the mark where the fit puts it
+            refuse += [("off", why) for why in unmeasured]
+        if not refuse and max(offs) - min(offs) > sensing.A2_CHECK_TOL:
+            refuse.append(
+                (
+                    "off",
+                    f"measures {max(offs) - min(offs):.2f} mm apart at two places along it "
+                    f"({sensing.A2_CHECK_TOL:g} mm passes)",
+                )
+            )
+        depths: list[float] = []
+        if not refuse and m.end:
+            assert last is not None and last.ink is not None and last.paper is not None
+            depth = last.paper - last.ink  # the leg's own, near its end
+            dips, seen = [], []
+            for x, y in m.end:
+                efixed, et = along(m, x, y)
+                past = at(m, efixed, "past its end")
+                levels = [past(et), past(et - sensing.SIDE), past(et + sensing.SIDE)]
+                if None in levels:
+                    refuse.append(("no reading", "a reading past its end gave no number"))
+                    break
+                mid, a, b = levels
+                dips.append((a + b) / 2 - mid)
+                seen.append(f"{mid} between {a} and {b}")
+            else:
+                depths = [round(d / depth, 3) for d in dips]
+                if all(d > max(sensing.A2_CONTRAST, sensing.END_DEPTH * depth) for d in dips):
+                    refuse.append(
+                        (
+                            "runs on",
+                            f"a line runs on {sensing.LEG_END:g} and {sensing.LEG_END_AGAIN:g} mm past its end "
+                            f"({'; '.join(seen)}: {', '.join(f'{d:.2f}' for d in depths)} of the leg's own depth)",
+                        )
+                    )
+        out += [Refusal(m.mark, m.what, kind, why) for kind, why in refuse]
+        offsets[(m.mark, m.what)] = offs
         log(
-            "check",
+            "check_a2_mark",
             mark=m.mark,
             what=m.what,
-            axis=m.axis,
-            fitted=round(fitted, 3),
-            measured=None if measured is None else round(measured, 3),
-            width=None if line is None else round(line.width, 3),
-            end_depth=depth,
-            ok=not why,
+            offs=[round(v, 3) for v in offs],
+            end_depths=depths,
+            ok=not refuse,
         )
-    return failed
+    for mark, ws in widths.items():
+        if min(ws) < survey.LEGS_ALIKE * max(ws) and not any(r.mark == mark for r in out):
+            out.append(
+                Refusal(
+                    mark,
+                    "its legs",
+                    "unsure",
+                    f"they measure {min(ws):.2f} to {max(ws):.2f} mm wide (the narrowest {survey.LEGS_ALIKE:g} of the "
+                    "widest passes): glare or a streak along one of them",
+                )
+            )
+    return Checked(out, offsets)
+
+
+def refined(f: Frame, fit: Fit, offs: dict[tuple[str, str], list[float]]) -> Fit:
+    """The fit again with each mark where the middle of its three measures puts it: the survey's, which
+    the fit goes through, and the check's two (``check_a2``'s ``offs``, each from the fit). One measure
+    taken where glare or a streak sits on the mark, the survey's or one of the check's, then moves the fit
+    none: a glare spot 2 mm across on the square's edge where the survey measured it put the fit 0.2-0.34
+    mm off, and the check, measuring off that row, passed it (a review's simulator, 2026-12-14)."""
+
+    def middle(mark: str, what: str) -> float:  # of two, where one place didn't measure: halfway
+        return statistics.median([0.0, *offs[(mark, what)]])
+
+    def at(px: float, py: float, dx: float = 0.0, dy: float = 0.0) -> tuple[float, float]:
+        x, y = fit.at(px, py)
+        return x + dx, y + dy
+
+    h, a = proof.SQUARE / 2, f.length / 2
+    return survey.fit_lines(
+        f,
+        at(f.inset, f.top + h, dx=middle("top-left", "the square across")),
+        at(f.inset + h, f.top, dy=middle("top-left", "the square down")),
+        at(f.inset, f.top + f.height - a, dx=middle("bottom-left", "the vertical leg")),
+        at(f.inset + a, f.top + f.height, dy=middle("bottom-left", "the horizontal leg")),
+        at(f.inset + f.width - a, f.top, dy=middle("top-right", "the horizontal leg")),
+        at(f.inset + f.width, f.top + a, dx=middle("top-right", "the vertical leg")),
+    )
 
 
 def prove(
@@ -1206,7 +1444,7 @@ def prove(
         if lost:
             raise CutError(
                 "The Cameo lost its place cutting the proof square: the cards aren't cut.\nTry again.",
-                f"after the proof cut the marks no longer read where the scan put them: {'; '.join(lost)}",
+                f"after the proof cut the marks no longer read where the registration put them: {'; '.join(lost)}",
             )
     f = job.frame  # the head to the top edge's middle, off every corner
     s.send(protocol.move(*f.machine(f.inset + f.width / 2, f.top)))
@@ -1315,8 +1553,11 @@ def diagnose(frame: Frame, t: Transport, log: SessionLog) -> tuple[list[sensing.
     (``read_loaded``): the square first (``sensing.square_rows``), then each leg
     (``sensing.leg_rows``) centred on where the square says the sheet sits, then the blank paper a
     cut reads beside each mark (``read_flat``), also where the square says, as a cut reads it. Where
-    each mark really is and how it reads. Cuts nothing and scans nothing, so it works on a sheet the
-    scan can't register."""
+    each mark really is and how it reads. Read with the sensor's fast reading (a2) where the Cameo has
+    it, as a cut finds the marks (a minute or so), else with TB63 (about 4 minutes); until 2026-12-14
+    always TB63, judged by TB63's levels, while every cut registered on a2. A place the sensor can't be
+    put over reads as nothing. Cuts nothing and scans nothing, so it works on a sheet the scan can't
+    register."""
     s = Session(t, log)
     seen: list[sensing.Seen] = []
     try:
@@ -1324,21 +1565,26 @@ def diagnose(frame: Frame, t: Transport, log: SessionLog) -> tuple[list[sensing.
         connected(log, firmware, t)
         slot = check_light_slot(s, log)
         s.prepare()
+        try:
+            s.sensor = DebugSensor.open(s, firmware)
+        except Unavailable as e:
+            log.note(f"diagnose reads with TB63, the slow reading: {e}")
+        sc = scale_of(s)
 
         def read(rows: list[sensing.Row]) -> None:
             for row in rows:
                 levels = []
                 for pt in row.points:
-                    level, reply = read_loaded(s, frame, pt)
+                    level, reply = read_loaded(s, frame, pt) if reaches(s, frame, pt) else (None, None)
                     log("diagnose", mark=row.mark, what=row.what, offset=pt.offset, level=level, reply=reply)
                     levels.append(level)
-                seen.append(sensing.see(row, levels))
+                seen.append(sensing.see(row, levels, sc))
 
         read(sensing.square_rows(frame))
         dx, dy = (v.shift or 0.0 for v in seen)  # the legs' rows follow the square
         read(sensing.leg_rows(frame, dx, dy))
         flat = read_flat(s, moved(frame, (dx, dy)), log)
-        s.send(protocol.select_light(slot))
+        lights_back(s, slot)
         return seen, flat
     finally:
         wrap_up(s, t, log)

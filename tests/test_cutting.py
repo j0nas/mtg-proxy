@@ -66,11 +66,28 @@ def test_the_default_start_follows_the_paper_and_a_given_one_stays_as_given(tmp_
 
 def test_the_diagnose_report_says_where_the_paper_lies_when_its_off_the_grids_corner():
     head = "Before any scan, in the loaded mat's frame (page mm"
-    assert cutting.diagnose_report([], frame()).splitlines()[0] == head + "):"
+    tb63 = ", read with TB63, the slow reading (ink reads high): this Cameo's fast reading (a2) didn't open:"
+    assert cutting.diagnose_report([], frame()).splitlines()[0] == head + ")" + tb63
     laid = replace(frame(), paper_at=(3.0, 2.0))
     assert cutting.diagnose_report([], laid).splitlines()[0] == (
-        head + ", the paper's corner 3 mm right and 2 mm down of the mat grid's):"
+        head + ", the paper's corner 3 mm right and 2 mm down of the mat grid's)" + tb63
     )
+
+
+def test_the_diagnose_report_says_which_reading_it_read_with_and_draws_the_ink():
+    # Until 2026-12-14 diagnose read TB63 only and judged by TB63's levels, while every cut registered on
+    # the fast reading (a2), which reads ink low
+    from mtgproxy.cameo import sensing
+
+    row = sensing.square_rows(frame())[0]
+    levels = [580] * 5 + [100] * 11 + [580] * (len(row.points) - 16)
+    seen = sensing.see(row, levels, sensing.A2_SCALE)
+    assert seen.peak == 100 and seen.paper == 580 and seen.shift is not None
+    report = cutting.diagnose_report([seen], frame()).splitlines()
+    assert "read with the sensor's fast reading (a2: ink reads low, paper high)" in report[0]
+    bars = [line for line in report if line.startswith("  ") and " mm " in line]
+    ink = [len(line) - len(line.rstrip("#")) for line in bars]
+    assert ink[5] == 34 and ink[0] == 2  # ink at 100 the long bar, paper at 580 the short one
 
 
 def cut_options(monkeypatch, *args: str) -> cutting.CutOptions:
@@ -672,12 +689,49 @@ def test_enter_while_a_stopped_sheet_waits_brings_up_try_again_or_done(monkeypat
     assert [m for m, _ in asked] == ["Sheet 1 stopped, nothing cut:", "Sheet 1 done:", "Sheet 2 done:"]
     assert asked[0][1] == [
         "try again now: same job",
+        cutmenu.SCAN,  # the job registered with the sensor (the default): the Cameo's own scan instead
         "diagnose: read across every mark, cut nothing (a sheet that won't register, ~4 min)",
         "done",
     ]
     assert cutmenu.WONT_REGISTER in result.output
     assert jobs[0] == jobs[1] and jobs[1].proof
     assert replace(jobs[2], proof=True, sheet=1) == jobs[0]
+
+
+def test_the_stop_menu_offers_the_cameos_own_scan_and_registers_with_it_when_chosen(monkeypatch, tmp_path):
+    # The sensor's own registration stopped: the operator may register with the Cameo's own scan
+    # instead, which a reload alone never does (a scan once miscut a sheet, 2026-11-11). Already on the
+    # scan, there is nothing to offer.
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "scan", "done")
+    jobs = failing_then_cutting(monkeypatch, fails=1)
+    result = CliRunner().invoke(cli.app, ["cut", "--register", "sensor"])
+    assert result.exit_code == 0, result.output
+    assert [j.register for j in jobs] == ["sensor", "scan"]
+    assert replace(jobs[1], register="sensor") == jobs[0]
+    asked = menu(monkeypatch, "done")
+    failing_then_cutting(monkeypatch, fails=1)
+    CliRunner().invoke(cli.app, ["cut", "--register", "scan"])
+    assert cutmenu.SCAN not in asked[0][1]
+
+
+def test_a_cameo_without_the_fast_reading_goes_to_the_menu_at_once_with_the_scan_first(monkeypatch, tmp_path):
+    # Firmware other than V1.04, or a2 not answering, with the default --register sensor: a reload would
+    # stop the same way, and pressing the sheet flat can't help. The menu comes at once, says so, and
+    # offers the Cameo's own scan first; until 2026-12-14 the run said "Rerun with --register scan",
+    # which neither the wizard nor a deck box's cut could pass.
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "scan", "done")
+    watched = []
+    monkeypatch.setattr(cli, "_await_mat", lambda *a: watched.append(a) or True)
+    no_sensor = cutting.CutError("This Cameo's fast sensor reading isn't available", sensor_missing=True)
+    jobs = failing_then_cutting(monkeypatch, fails=1, error=no_sensor)
+    result = CliRunner().invoke(cli.app, ["cut", "--register", "sensor"])
+    assert result.exit_code == 0, result.output
+    assert not watched  # no wait for a reload first
+    assert asked[0] == ("Sheet 1 stopped, nothing cut:", [cutmenu.SCAN, "try again now: same job", "done"])
+    assert cutmenu.NO_SENSOR in result.output and cutmenu.WONT_REGISTER not in result.output
+    assert [j.register for j in jobs] == ["sensor", "scan"]
 
 
 def test_a_sheet_that_wont_register_can_be_diagnosed_from_the_stop_menu_and_then_cut(monkeypatch, tmp_path):

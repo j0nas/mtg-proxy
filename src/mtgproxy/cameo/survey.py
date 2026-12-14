@@ -44,7 +44,7 @@ it is measured from sit on its ink and its paper, so where a search started does
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from . import proof, sensing
@@ -147,8 +147,40 @@ SQUARE_PASSES = 4
 SQUARE_WIDTH = (4.4, 5.9)  # mm the square may measure at halfway: 5.15 printed, give or take 0.75
 SQUARE_ROW = 0.75  # mm off its middle row the square's width was measured, past which it is measured again
 # Readings an a2 survey takes at one mark before it says it can't find it: about twice what a mark
-# takes in the simulator's worst conditions (``Spent``).
-A2_BUDGET = {"top-left": 100, "top-right": 60, "bottom-left": 60}
+# takes in the simulators' worst conditions (``Spent``). At the square, room for the rows above and below
+# the expected one and the grid round it (a glare edge across it took 139); at an L, for a line or two
+# that isn't its leg (``own_ell``).
+A2_BUDGET = {"top-left": 150, "top-right": 90, "bottom-left": 90}
+# An L's two legs are printed alike, so each stands out about as far over its paper as the other: on
+# the logged loads that cut the shallower stood at least 0.6 of the deeper's depth (each leg's paper
+# over its ink: Kelsien's faint top-right legs alike). A line under SHALLOW of the L's other leg is
+# something else of a leg's width, a speck of print beside the leg (a review's simulator: one 0.8 mm
+# across, 2.2 mm right of the bottom-left upright, at 0.6 of the paper, put the fit's corner 2.2 mm off).
+SHALLOW = 0.5
+# ... and measure alike in width: the narrower at least LEGS_ALIKE of the wider. The logged loads' legs,
+# replayed, measured 0.76-1.5 mm wide, an L's narrower leg at least 0.78 of its wider (tools/replay, the
+# foil sheets of 2026-11-15 the narrowest). Glare with a sharp edge along a faint leg leaves a sliver of it
+# that measures as a line 0.5-0.8 mm wide, its middle 0.3-0.55 mm off (a review's simulator, 2026-12-14).
+# A leg whose paper clips at the ADC's top on both sides, glare over it lifting its ink too, measures as
+# narrow, a third narrower, and is left out of it; clipped on one side it measures under a tenth narrower.
+LEGS_ALIKE = 0.7
+
+
+def comparable(a: Line, b: Line) -> bool:
+    """Lines ``a`` and ``b`` (``own_line``) are alike as an L's two legs are: the shallower stands out at
+    least SHALLOW as far as the deeper, each by its paper over its ink, and the narrower measures at least
+    LEGS_ALIKE as wide as the wider."""
+    assert a.ink is not None and a.paper is not None and b.ink is not None and b.paper is not None
+    da, db = a.paper - a.ink, b.paper - b.ink
+    if min(da, db) < SHALLOW * max(da, db):
+        return False
+    # a leg whose paper clips at the ADC's top either side measures narrower: halfway to it lies too near the ink
+    return a.clipped or b.clipped or min(a.width, b.width) >= LEGS_ALIKE * max(a.width, b.width)
+
+
+class OutOfReach(Exception):
+    """A survey's reading at a place the sensor can't be put over (``reading.DebugSensor.reaches``):
+    unknown, as a reading that gave no number, but not the sensor's failing."""
 
 
 @dataclass(frozen=True)
@@ -160,14 +192,25 @@ class Line:
     width: float
     ink: int | None = None
     paper: float | None = None
+    clipped: bool = False  # on a2, the paper on both sides read at the ADC's top: it measures narrower
+
+
+def tb63_only(mode: Mode) -> sensing.Tb63:
+    """``mode``'s scale, for the TB63 survey's functions below (``hit`` to ``square_side``): they judge
+    readings against levels TB63 gives, which a2's scale doesn't have. The debug sensor's survey is the
+    ``own_*`` functions."""
+    if mode.own:
+        raise ValueError("TB63's survey on the debug sensor: the debug sensor measures with own_*")
+    assert isinstance(mode.scale, sensing.Tb63)
+    return mode.scale
 
 
 def hit(level: int | None, paper: int | None, mode: Mode = TB63_MODE) -> bool:
-    """A reading that stands out as ink against ``paper``: ink by ``sensing.thresholds``, or a
-    narrow line's blur at least CONTRAST above the paper (on a2: between ink and paper)."""
+    """A TB63 reading that stands out as ink against ``paper``: ink by ``sensing.thresholds``, or a
+    narrow line's blur at least CONTRAST above the paper."""
     if level is None:
         return False
-    sc = mode.scale
+    sc = tb63_only(mode)
     return sc.reads(level, paper) is True or sc.dim(level, paper)
 
 
@@ -185,19 +228,20 @@ def edge(
     read ``paper`` at ``paper_t`` (not read): halved ``halvings`` times, then interpolated between
     the two readings either side. None when a reading fails, or none of them reads as paper: the
     ink runs on past ``paper_t``, so this is no edge of the line looked for."""
+    sc = tb63_only(mode)
     li, lp, bounded = ink, paper, False
     for _ in range(halvings):
         mid = (ink_t + paper_t) / 2
         level = read(mid)
         if level is None:
             return None
-        if mode.scale.inkward(level, cut):
+        if sc.inkward(level, cut):
             ink_t, li = mid, level
         else:
             paper_t, lp, bounded = mid, level, True
     if not bounded:
         return None
-    if li == lp or not mode.scale.inkward(li, lp):
+    if li == lp or not sc.inkward(li, lp):
         return (ink_t + paper_t) / 2
     f = min(1.0, max(0.0, (li - cut) / (li - lp)))
     return ink_t + f * (paper_t - ink_t)
@@ -217,7 +261,7 @@ def line(
     blurred edge: the reading half a STEP to either side that passes it stands in, and with none,
     None. A side whose readings never reach paper gives the line the whole reach on that side and an
     infinite width, so it is passed over as too wide. TB63 only: on the debug sensor, ``own_line``."""
-    sc = mode.scale
+    sc = tb63_only(mode)
     cut = sc.halfway(paper)
     if not sc.inkward(level, cut):
         for t2 in (t - mode.step / 2, t + mode.step / 2):
@@ -227,24 +271,23 @@ def line(
                 break
         else:
             return None
-    return _edges(read, t, level, paper, paper, cut, reach, halvings, mode)
+    return _edges(read, t, level, paper, cut, reach, halvings, mode)
 
 
 def _edges(
     read: Callable[[float], int | None],
     t: float,
     level: int,
-    paper_lo: int,
-    paper_hi: int,
+    paper: int,
     cut: float,
     reach: float,
     halvings: int,
     mode: Mode,
 ) -> Line:
     """The line through ink ``level`` at ``t`` from its two edges (``edge``) within ``reach``, where
-    the readings cross ``cut``, paper taken to read ``paper_lo`` and ``paper_hi`` at the reach's ends."""
-    lo = edge(read, t, level, t - reach, paper_lo, cut, halvings, mode)
-    hi = edge(read, t, level, t + reach, paper_hi, cut, halvings, mode)
+    the readings cross ``cut``, paper taken to read ``paper`` at the reach's ends."""
+    lo = edge(read, t, level, t - reach, paper, cut, halvings, mode)
+    hi = edge(read, t, level, t + reach, paper, cut, halvings, mode)
     if lo is None or hi is None:
         a, b = t - reach if lo is None else lo, t + reach if hi is None else hi
         return Line((a + b) / 2, math.inf)
@@ -263,10 +306,8 @@ def search(
 ) -> Line | None:
     """The first line of ``width`` within ``reach`` of ``guess``, readings ``mode.step`` apart from the
     guess outwards, nearest first; a line of the wrong width is passed over. Readings are judged against
-    ``paper``, blank paper's level beside the mark; on the debug sensor, ``own_search``."""
-    if mode.own:
-        return own_search(read, guess, reach, width, edge_reach, mode)
-    sc = mode.scale
+    ``paper``, blank paper's level beside the mark. TB63 only: on the debug sensor, ``own_lines``."""
+    sc = tb63_only(mode)
     n = math.floor(reach / mode.step + 1e-9)
     order = [0.0, *(k * s * mode.step for k in range(1, n + 1) for s in (1, -1))]
     passed: list[tuple[float, float]] = []
@@ -340,17 +381,28 @@ def fit_lines(
 
 
 def judge(fit: Fit, scale: tuple[float, float] = (1.0, 1.0), limits: Limits = TB63_LIMITS) -> str | None:
-    """Why the fit can't be the sheet's: its edges not square to each other, or the marks not as
-    far apart as printed, ``scale`` (across, down) being what a printed mm measures in the frame the
-    readings were in. ``limits``: ((lowest, highest) degrees off square, fraction of stretch either
-    way). None when it can be."""
+    """Why the fit can't be the sheet's: its edges not square to each other (``skew``), or the marks not
+    as far apart as printed (``stretched``). None when it can be."""
+    return skew(fit, limits) or stretched(fit, scale, limits)
+
+
+def skew(fit: Fit, limits: Limits = TB63_LIMITS) -> str | None:
+    """The fit's left edge further off square to its top edge than ``limits`` ((lowest, highest) degrees,
+    fraction of stretch) pass, said; else None."""
     (ax, ay), (dx, dy) = fit.across, fit.down
     off_square = 90 - math.degrees(math.atan2(ax * dy - ay * dx, ax * dx + ay * dy))
-    (lo, hi), most = limits
+    (lo, hi), _ = limits
     if not lo <= off_square <= hi:
         return (
             f"its left edge comes out {off_square:.2f}° off square to its top edge ({lo:g}° to {hi:g}° pass)"
         )
+    return None
+
+
+def stretched(fit: Fit, scale: tuple[float, float] = (1.0, 1.0), limits: Limits = TB63_LIMITS) -> str | None:
+    """The fit's marks further apart or closer, across or down, than ``limits`` pass, said; else None.
+    ``scale`` (across, down) is what a printed mm measures in the frame the readings were in."""
+    _, most = limits
     for name, (vx, vy), k in (("across", fit.across, scale[0]), ("down", fit.down, scale[1])):
         stretch = math.hypot(vx, vy) / k - 1
         if abs(stretch) > most:
@@ -369,8 +421,9 @@ def square_side(
     paper, the near edge is taken from the square's size. None when the far edge isn't found
     (the ink runs on: a pouch's band, a card), or the near one isn't where the size says. TB63 only: on
     the debug sensor, ``own_square_side``."""
-    cut = mode.scale.halfway(paper)
-    if not mode.scale.inkward(level, cut):
+    sc = tb63_only(mode)
+    cut = sc.halfway(paper)
+    if not sc.inkward(level, cut):
         return None
     far = edge(read, t, level, t + SQUARE_EDGE, paper, cut, mode.square_halvings, mode)
     if far is None:
@@ -459,7 +512,7 @@ def own_line(read: Callable[[float], int | None] | Row, t: float) -> Line | None
             return None
         middle = (lo + hi) / 2
         if abs(middle - c) <= RECENTRE:
-            return Line(middle, hi - lo, m, (a + b) / 2)
+            return Line(middle, hi - lo, m, (a + b) / 2, min(a, b) >= sensing.A2_TOP)
         c = middle
     return None
 
@@ -470,14 +523,27 @@ def own_search(
     reach: float,
     width: tuple[float, float],
     edge_reach: float,
-    mode: Mode = TB63_MODE,
+    mode: Mode = A2_MODE,
 ) -> Line | None:
-    """``search`` on the debug sensor: readings ``mode.step`` apart from ``guess`` outwards, nearest
-    first, and the first line of ``width`` (``own_line``) within ``reach``. A reading is measured as a
-    line once a reading within ``edge_reach`` on each side stands A2_CONTRAST over it (or that side lies
-    past the reach), however bright or dim the sheet reads there; ``own_line`` measures it again about
-    its middle, so a reading on its flank finds it too. A line of the wrong width is passed over."""
-    step = mode.step
+    """``search`` on the debug sensor: the first line of ``width`` within ``reach`` (``own_lines``)."""
+    return next(own_lines(read, guess, reach, width, edge_reach, mode.step), None)
+
+
+def own_lines(
+    read: Callable[[float], int | None],
+    guess: float,
+    reach: float,
+    width: tuple[float, float],
+    edge_reach: float,
+    step: float,
+) -> Iterator[Line]:
+    """Every line of ``width`` (``own_line``) within ``reach`` of ``guess`` on the debug sensor, nearest
+    the guess first: readings ``step`` apart from ``guess`` outwards. A reading is measured as a line once
+    a reading within ``edge_reach`` on each side stands A2_CONTRAST over it (or that side lies past the
+    reach), however bright or dim the sheet reads there; ``own_line`` measures it again about its middle,
+    so a reading on its flank finds it too. A line of the wrong width is passed over. The caller takes
+    the lines it wants: a line that stands out isn't always the mark (a speck beside a leg, the paper's
+    edge), and the next one is read only when it is asked for."""
     n = math.floor(reach / step + 1e-9)
     order = [0, *(k * s for k in range(1, n + 1) for s in (1, -1))]  # in steps from the guess
     span = math.floor(edge_reach / step + 1e-9)
@@ -520,14 +586,19 @@ def own_search(
             found = own_line(row, at(j))
             if found is None:
                 continue
-            if width[0] <= found.width <= width[1]:
-                return found
             passed.append((found.centre - found.width / 2, found.centre + found.width / 2))
-    return None
+            if width[0] <= found.width <= width[1]:
+                yield found
 
 
 def own_square(read: Callable[[float], int | None] | Row, c: float) -> float | None:
-    """The square's middle along one axis on the debug sensor, measured about ``c``: four readings
+    """The square's middle along one axis on the debug sensor, measured about ``c`` (``own_square_edges``)."""
+    edges = own_square_edges(read, c)
+    return None if edges is None else (edges[0] + edges[1]) / 2
+
+
+def own_square_edges(read: Callable[[float], int | None] | Row, c: float) -> tuple[float, float] | None:
+    """The square's two edges along one axis on the debug sensor, measured about ``c``: four readings
     PLATEAU either side of each edge the square's size puts there, its ink just inside each and the
     paper just past it; paper's level runs in a line between the two paper readings and ink's between the
     two ink readings, and each edge lies where the readings cross halfway between them, so a sheet that
@@ -536,7 +607,14 @@ def own_square(read: Callable[[float], int | None] | Row, c: float) -> float | N
     whose paper stands under A2_CONTRAST over its ink, or under BALANCE of the other side's, has no edge
     of the square between its two readings (both on the square, both off it, or its paper on the pouch's
     band): the middle goes where the other side's edge and the square's size put it, and is measured
-    again there; it is never taken from the size. None when neither side has an edge, the square
+    again there; it is never taken from the size. A side whose paper reads at the ADC's top
+    (``sensing.A2_TOP``) stands at least that far over its ink, so BALANCE doesn't judge it: glare with a
+    sharp edge across the square clips the paper on its side and lifts the ink there, and its depth came
+    out under half the other side's, so the square never measured (a review, 2026-12-14). Then, and where
+    the ink steps from side to side by more than LINEAR_INK of the shallower depth, each edge lies halfway
+    between its own side's paper and ink: a line between the two sides' ink readings doesn't follow a
+    step. A side whose paper doesn't stand out over its ink is read again NEAR_PAPER past its edge (glare
+    over the square that ends a millimetre past it). None when neither side has an edge, the square
     measures outside SQUARE_WIDTH, a reading is unknown, or it won't settle."""
     row = read if isinstance(read, Row) else Row(read)
     h = proof.SQUARE / 2
@@ -548,7 +626,28 @@ def own_square(read: Callable[[float], int | None] | Row, c: float) -> float | N
         dl, dr = pl - il, pr - ir  # each side's depth: its paper over its ink
         left = dl >= sensing.A2_CONTRAST and dl >= BALANCE * dr
         right = dr >= sensing.A2_CONTRAST and dr >= BALANCE * dl
-        if left and right:
+        # Ink's level in a line across the square, and paper's, follow brightness that slopes; a step (a
+        # glare edge across the square) they don't, and then each edge goes on its own side's ink and paper.
+        both = left and right and abs(ir - il) <= LINEAR_INK * min(dl, dr)
+        pl_at, pr_at = places[0], places[3]
+        if not both:
+            # A side whose paper doesn't stand out may have it off a glare patch over the square that ends
+            # a millimetre past it: its paper NEAR_PAPER past the edge instead, on the patch.
+            for side, (at_, ink_) in (("l", (c - h - NEAR_PAPER, il)), ("r", (c + h + NEAR_PAPER, ir))):
+                if (dl if side == "l" else dr) >= sensing.A2_CONTRAST:
+                    continue
+                v = row(at_)
+                if v is None:
+                    return None
+                if v - ink_ >= sensing.A2_CONTRAST:
+                    if side == "l":
+                        pl, pl_at, dl = v, at_, v - ink_
+                    else:
+                        pr, pr_at, dr = v, at_, v - ink_
+            # a side clipped at the ADC's top is at least as deep as it reads
+            left = dl >= sensing.A2_CONTRAST and (dl >= BALANCE * dr or pl >= sensing.A2_TOP)
+            right = dr >= sensing.A2_CONTRAST and (dr >= BALANCE * dl or pr >= sensing.A2_TOP)
+        if both:
 
             def cut(u: float, pl=pl, il=il, ir=ir, pr=pr, p0=places[0], i0=places[1]) -> float:
                 paper = pl + (pr - pl) * (u - p0) / (proof.SQUARE + 2 * PLATEAU)
@@ -557,15 +656,15 @@ def own_square(read: Callable[[float], int | None] | Row, c: float) -> float | N
 
             lo = crossing(row, places[1], places[0], cut, GAP)
             hi = crossing(row, places[2], places[3], cut, GAP)
-        else:  # one side only: its own paper and ink, to find where the square's middle lies
-            lo = crossing(row, places[1], places[0], lambda _u, v=(pl + il) / 2: v, GAP) if left else None
-            hi = crossing(row, places[2], places[3], lambda _u, v=(pr + ir) / 2: v, GAP) if right else None
+        else:  # each side on its own paper and ink: one side only, or a side clipped at the ADC's top
+            lo = crossing(row, places[1], pl_at, lambda _u, v=(pl + il) / 2: v, GAP) if left else None
+            hi = crossing(row, places[2], pr_at, lambda _u, v=(pr + ir) / 2: v, GAP) if right else None
         if lo is not None and hi is not None:
             if not SQUARE_WIDTH[0] <= hi - lo <= SQUARE_WIDTH[1]:
                 return None
             middle = (lo + hi) / 2
             if abs(middle - c) <= SQUARE_RECENTRE:
-                return middle
+                return lo, hi
             c = middle
         elif hi is not None:
             c = hi - h
@@ -576,10 +675,29 @@ def own_square(read: Callable[[float], int | None] | Row, c: float) -> float | N
     return None
 
 
+# The square's ink, read PLATEAU inside each edge, differs from side to side by at most this share of the
+# shallower side's depth (paper over ink) where brightness slopes across it: 0.03 for brightness rising 5 %
+# a millimetre, under 0.25 for glare rising 50 levels a millimetre. More is a step across the square (glare
+# with a sharp edge), and a line between the two ink readings put the far edge millimetres out and the
+# square never measured (a review's simulator, 2026-12-14): each edge then lies halfway between its own
+# side's ink and paper, which glare added in a line moves none.
+LINEAR_INK = 0.25
+# mm past the square's edge its paper is read again when the paper PLATEAU past it doesn't stand out over
+# its ink: a glare patch over the square that ends a millimetre past it (``own_square_edges``). At 0.75 mm
+# the spot of a sheet lifting by half again still overlaps the edge, which PLATEAU clears: the fallback only.
+NEAR_PAPER = 0.75
+# mm past ``t`` the square's far paper is read again when SQUARE_EDGE on doesn't stand out over ``t``: a
+# glare patch over the square that ends before the paper there leaves that paper dimmer than the square's
+# lifted ink (Kelsien's square read 335 beside paper clipped at 616), and the paper 1.25 and 0.75 mm past
+# the far edge of a square whose middle is ``t`` lies under the patch with it (``own_square_side``).
+NEAR_FAR = (proof.SQUARE / 2 + PLATEAU, proof.SQUARE / 2 + 0.75)
+
+
 def own_square_side(read: Callable[[float], int | None], t: float, level: int | None) -> float | None:
     """``square_side`` on the debug sensor, from ``level`` read at ``t``: the paper SQUARE_EDGE on, past
     the square's far edge on every sheet when ``t`` lies on it, says whether ``level`` stands out at all
-    (A2_CONTRAST), and halving to halfway between the two puts the far edge roughly (ROUGH_GAP). From
+    (A2_CONTRAST), and halving to halfway between the two puts the far edge roughly (ROUGH_GAP); where it
+    doesn't stand out, the paper just past the far edge of a square whose middle is ``t`` (NEAR_FAR). From
     there ``own_square`` measures the square, about where that edge and its size put its middle. A
     first reading in the blur just past the square's edge puts that rough edge a millimetre or two out,
     and the readings about the middle it gives then lie on the square on one side: ``own_square``
@@ -589,17 +707,31 @@ def own_square_side(read: Callable[[float], int | None], t: float, level: int | 
         return None
     row = Row(read)
     row.at[round(t, 3)] = level
-    far = row(t + SQUARE_EDGE)
-    if far is None or far - level < sensing.A2_CONTRAST:
+    for d in (SQUARE_EDGE, *NEAR_FAR):
+        far = row(t + d)
+        if far is None:
+            return None
+        if far - level >= sensing.A2_CONTRAST:
+            break
+    else:
         return None
-    rough = crossing(row, t, t + SQUARE_EDGE, lambda _u: (level + far) / 2, ROUGH_GAP)
-    if rough is None:
-        return None
-    return own_square(row, rough - proof.SQUARE / 2)
+    rough = crossing(row, t, t + d, lambda _u: (level + far) / 2, ROUGH_GAP)
+    found = None if rough is None else own_square(row, rough - proof.SQUARE / 2)
+    if found is None:
+        # The rough edge may be a glare step inside the square, which the readings cross first: the
+        # square about ``t`` itself, where the placement put its middle.
+        found = own_square(row, t)
+    return found
 
 
 class Spent(Exception):
     """An a2 survey read a mark A2_BUDGET times without finding it."""
+
+
+# mm above and below the expected middle row the square is measured across when it doesn't measure on
+# that row itself: a glare spot on its edge there, which lifts the edge's ink past halfway (a review's
+# simulator, 2026-12-14). The rows lie 1.3 mm or more inside its top and bottom edges.
+OTHER_ROWS = 1.25
 
 
 def _own_square(
@@ -609,14 +741,20 @@ def _own_square(
     grid: list[tuple[float, float]],
 ) -> tuple[float, float, float] | None:
     """The square on the debug sensor, from where it is expected (``gx``, ``gy``) and then each start
-    of ``grid`` round it: its middle across (``own_square_side``) on the start's row, then down that
-    middle's column, and across again through the middle row when the start's row lay SQUARE_ROW or
-    more off it, where its blurred top or bottom edge reads paler. (across, the row it was measured on,
-    down), or None."""
+    of ``grid`` round it: its middle across (``own_square_side``) on the start's row (at the expected
+    middle, OTHER_ROWS above and below it too when it doesn't measure there), then down that middle's
+    column, and across again through the middle row when the start's row lay SQUARE_ROW or more off it,
+    where its blurred top or bottom edge reads paler; where it doesn't measure through the middle row,
+    the row it measured on stands when that lies within OTHER_ROWS of the middle. (across, the row it
+    was measured on, down), or None."""
     for dx, dy in grid:
-        hy, hx = gy + dy, gx + dx
-        read = sq("the square across", "x", hy)
-        across = own_square_side(read, hx, read(hx))
+        hx = gx + dx
+        rows = [gy + dy] + ([gy - OTHER_ROWS, gy + OTHER_ROWS] if (dx, dy) == (0.0, 0.0) else [])
+        for hy in rows:
+            read = sq("the square across", "x", hy)
+            across = own_square_side(read, hx, read(hx))
+            if across is not None:
+                break
         if across is None:
             continue
         down_at = sq("the square down", "y", across)
@@ -626,9 +764,10 @@ def _own_square(
         row = hy
         if abs(down - hy) > SQUARE_ROW:
             again = own_square(sq("the square across", "x", down), across)
-            if again is None:
+            if again is not None:
+                across, row = again, down
+            elif abs(down - hy) > OTHER_ROWS + 0.25:
                 continue
-            across, row = again, down
         return across, row, down
     return None
 
@@ -654,34 +793,63 @@ def survey(
     limits = limits or (A2_LIMITS if mode.own else TB63_LIMITS)
     count = [0]
     spent: dict[str, int] = {}
+    blank: dict[str, int] = {}  # readings at each mark that came back as no number
 
     def at(mark: str, what: str, axis: str, fixed: float) -> Callable[[float], int | None]:
         def read(t: float) -> int | None:
             if mode.own and spent.get(mark, 0) >= A2_BUDGET[mark]:
                 raise Spent(mark)
             y, x = (fixed, t) if axis == "x" else (t, fixed)
-            level = read_at(y, x)
+            beyond = False
+            try:
+                level = read_at(y, x)
+            except OutOfReach:  # unknown, as a reading with no number, but not the sensor's doing
+                level, beyond = None, True
+            if level is None and not beyond:
+                blank[mark] = blank.get(mark, 0) + 1
             count[0] += 1
             spent[mark] = spent.get(mark, 0) + 1
-            log("survey", mark=mark, what=what, x=round(x, 3), y=round(y, 3), level=level)
+            log(
+                "survey",
+                mark=mark,
+                what=what,
+                x=round(x, 3),
+                y=round(y, 3),
+                level=level,
+                **({"beyond": True} if beyond else {}),
+            )
             return level
 
         return read
 
+    def stop(mark: str, why: str) -> CutError:
+        """The stop for a mark not found, ``why`` what the sensor read there. On a2 a reading there that
+        came back as no number is said first: it leaves whatever needed it unknown, and the link is the
+        thing to fix (``sensing.no_reading``). Until 2026-12-14 that ended as "Couldn't find"."""
+        if mode.own and blank.get(mark):
+            n = blank[mark]
+            return sensing.no_reading(
+                [mark], f"{n} reading{'s' if n > 1 else ''} at the {mark} mark came back as no number; {why}"
+            )
+        advice = (
+            "Check it printed whole and the sheet lies straight on the mat, then reload and try again."
+            if mode.own
+            else "Check it printed cleanly and the sheet lies flat at that corner, then try again."
+        )
+        return CutError(f"Couldn't find {sensing.mark_name(mark)}. Nothing was cut.\n{advice}", why)
+
     def missing(mark: str, what: str, where_: tuple[float, float], reach: float) -> CutError:
         y, x = where_
-        return CutError(
-            f"Couldn't find {sensing.mark_name(mark)}. Nothing was cut.\n"
-            "Check it printed cleanly and the sheet lies flat at that corner, then try again.",
+        return stop(
+            mark,
             f"the sensor found no {what} within {reach:g} mm of {y:.1f} mm down, {x:.1f} mm in, where the "
             "other marks put it",
         )
 
     def gave_up(mark: str, where_: tuple[float, float]) -> CutError:
         y, x = where_
-        return CutError(
-            f"Couldn't find {sensing.mark_name(mark)}. Nothing was cut.\n"
-            "Check it printed cleanly and the sheet lies flat at that corner, then try again.",
+        return stop(
+            mark,
             f"the sensor read {A2_BUDGET[mark]} times near {y:.1f} mm down, {x:.1f} mm in without finding "
             f"the {mark} mark, its readings' budget",
         )
@@ -791,7 +959,10 @@ def survey(
     def ell(mark: str, upright_first: bool, reach: float) -> tuple[tuple[float, float], tuple[float, float]]:
         """The L's (upright, level) leg points. One leg is looked for halfway along it where expected,
         ``reach`` either side, and missing there, the other, LOST_REACH either side. The leg found
-        puts the other within its own length: the other's column or row, and the corner at one end."""
+        puts the other within its own length: the other's column or row, and the corner at one end.
+        On the debug sensor, ``own_ell``."""
+        if mode.own:
+            return own_ell(mark, upright_first, reach)
         _, (i, j), (sx, sy) = next(m for m in proof.L_MARKS if m[0] == mark)
         cx_, cy_ = x0 + i * frame.width, y0 + j * frame.height
         uy, ux = expect(cx_, cy_ + sy * along)
@@ -816,7 +987,69 @@ def survey(
             if up is None:
                 raise missing(mark, f"{mark} L's upright leg", (row, col), within)
             return up, lv
-        raise missing(mark, f"{mark} L", (uy, ux), LOST_REACH)
+        raise missing(mark, f"{mark} L", (uy, ux), mode.lost_reach)
+
+    def own_ell(
+        mark: str, upright_first: bool, reach: float
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        """``ell`` on the debug sensor: every line of a leg's width within ``reach`` of where the first leg
+        is expected, nearest first (``own_lines``), and from each the other leg within A2_LOST_REACH of
+        where that line puts it; then the same from the other leg, A2_LOST_REACH either side. A line with
+        no other leg beside it is no L's (the paper's edge, a sealed pouch's border), and the next line is
+        tried: until 2026-12-14 the first line ended the search, and a sheet turned 0.4° or more on a
+        sealed pouch stopped on its paper's edge (a review's simulator). An L whose two legs stand out by
+        under SHALLOW of each other, one far shallower (a speck of print 2 mm beside a leg, read as the
+        leg), is taken only when no other L is found."""
+        _, (i, j), (sx, sy) = next(m for m in proof.L_MARKS if m[0] == mark)
+        cx_, cy_ = x0 + i * frame.width, y0 + j * frame.height
+        uy, ux = expect(cx_, cy_ + sy * along)
+        ly, lx = expect(cx_ + sx * along, cy_)
+        within = min(along + 0.5, mode.lost_reach)
+        shallow = None
+        lone: list[str] = []  # lines found with no other leg beside them
+        for first in (upright_first, not upright_first):
+            r = reach if first == upright_first else mode.lost_reach
+            if first:
+                lines = own_lines(at(mark, "upright leg", "x", uy), ux, r, LEG_WIDTH, LEG_EDGE, mode.step)
+            else:
+                lines = own_lines(at(mark, "level leg", "y", lx), ly, r, LEG_WIDTH, LEG_EDGE, mode.step)
+            for got in lines:
+                if first:
+                    up = (got.centre, uy)
+                    col, row = up[0] + sx * along, up[1] - sy * along
+                    other = own_search(
+                        at(mark, "level leg", "y", col), row, within, LEG_WIDTH, LEG_EDGE, mode
+                    )
+                    pair = None if other is None else (up, (col, other.centre))
+                    where_ = f"{got.centre:.2f} mm in"
+                else:
+                    lv = (lx, got.centre)
+                    row, col = lv[1] + sy * along, lv[0] - sx * along
+                    other = own_search(
+                        at(mark, "upright leg", "x", row), col, within, LEG_WIDTH, LEG_EDGE, mode
+                    )
+                    pair = None if other is None else ((other.centre, row), lv)
+                    where_ = f"{got.centre:.2f} mm down"
+                if pair is None:
+                    lone.append(
+                        f"a line {got.width:.2f} mm wide at {where_} with no "
+                        f"{'level' if first else 'upright'} leg within {within:g} mm of where it puts one"
+                    )
+                    continue
+                assert other is not None
+                if comparable(got, other):
+                    return pair
+                shallow = shallow or pair
+            if shallow:
+                return shallow
+        what = (
+            f"no {'upright' if upright_first else 'level'} leg within {reach:g} mm of "
+            f"{(uy if upright_first else ly):.1f} mm down, {(ux if upright_first else lx):.1f} mm in, nor "
+            f"{'a level' if upright_first else 'an upright'} leg within {mode.lost_reach:g} mm of "
+            f"{(ly if upright_first else uy):.1f} mm down, {(lx if upright_first else ux):.1f} mm in, where the "
+            "other marks put them"
+        )
+        raise stop(mark, f"the sensor found {what}" + (f"; it found {'; '.join(lone)}" if lone else ""))
 
     def ell_within(
         mark: str, upright_first: bool, reach: float
@@ -852,12 +1085,18 @@ def survey(
         where(x0, y0 + frame.height),
     )
     scale = (math.hypot(x1_ - x0_, y1_ - y0_) / frame.width, math.hypot(x2_ - x0_, y2_ - y0_) / frame.height)
-    flaw = judge(fit, scale, limits)
+    flaw = skew(fit, limits)
     if flaw:
         raise CutError(
             "The marks the sensor found don't line up, so it misread one. Nothing was cut.\n"
-            "Check the sheet lies flat and the marks are clean, then try again.",
-            f"the marks the sensor found don't fit together: {flaw}; cut-proxies --diagnose shows what the "
-            "sensor sees at each mark",
+            "Check the marks printed cleanly, then reload and try again.",
+            f"the marks the sensor found don't fit together: {flaw}",
+        )
+    flaw = stretched(fit, scale, limits)
+    if flaw:  # a sheet printed at another scale, or one mark misread by a millimetre or more
+        raise CutError(
+            "The marks the sensor found lie further apart or closer than printed. Nothing was cut.\n"
+            "Check the sheet was printed at 100 % (actual size). If it was, reload and try again.",
+            f"the marks the sensor found don't fit together: {flaw}",
         )
     return fit

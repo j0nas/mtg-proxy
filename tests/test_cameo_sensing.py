@@ -240,7 +240,10 @@ def test_ink_on_a_mark_counts_only_where_the_paper_beside_it_read_as_paper():
 def test_diagnose_says_what_a_cut_would_stop_or_warn_with():
     lines = sensing.verdict([], FRAME, _flat(tr=255, bl=232))
     stop = _flat(tr=255).stop()
-    assert lines[0] == f"a cut stops here: {str(stop).splitlines()[0]} ({stop.detail})"
+    # TB63's lifting stop is the Cameo's own scan's (on a2 only a reading with no number stops a cut)
+    assert (
+        lines[0] == f"a cut by the Cameo's own scan stops here: {str(stop).splitlines()[0]} ({stop.detail})"
+    )
     assert "top-right corner" in lines[0] and "reads 255, like ink" in lines[0]
     assert any(line.startswith("low contrast inside the bottom-left L (blank paper: 232") for line in lines)
     assert lines[-1] == (

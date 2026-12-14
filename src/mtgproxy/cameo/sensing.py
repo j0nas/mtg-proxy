@@ -74,9 +74,9 @@ def thresholds(paper: int | None) -> tuple[int, int]:
 #
 # The readings before the scan go through a ``Scale`` so that one body of logic (the placement, its
 # hunt, the flatness check) serves both. TB63's judgments are the absolute numbers above. a2's are
-# relative to the blank paper read beside the mark where there is one (paper reads 545-615 at the
-# light level in ``reading``, black ink 65-160, the bare mat 140), since paper's level moves with the
-# light and the sheet.
+# differences from the paper read beside the mark on the same load, never a level or a share of paper
+# (``A2``, and the comment above A2_CONTRAST): the paper's level and the light added to it move from
+# patch to patch and load to load.
 
 
 class Tb63:
@@ -165,62 +165,102 @@ class Tb63:
 # millimetres (up to 149 levels round one square), which is why a mark is a line or a square of the
 # right width with paper either side, never one reading.
 A2_CONTRAST = 40
+# The ADC's top as the debug sensor reads it: glare and bright patches clip blank paper at 614-616
+# (output/cut, 2026-12-14). A reading there means at least that much light, so paper read there stands
+# at least that far over its ink, and a depth measured against it is only a least.
+A2_TOP = 614
 
 # The check after a fit on a2 (``driver.check_a2``) measures each mark again, with the survey's own
-# method, about where the fit puts it (``survey.own_square``, ``own_line``), and refuses the fit where a
-# measured middle lies more than A2_CHECK_TOL from it. Three marks give the fit six numbers and it has six,
-# so it passes through whatever the survey measured: a mark misfound by a millimetre shows only as
-# 0.35-0.5 % of stretch or 0.2-0.29° of shear, inside what printers and pouches do. Only measuring each
-# mark again, from another start, shows it. In the simulator a right fit's marks measure again within
-# 0.1 mm of it (0.13 where glare clips the paper on one side of a mark: halfway to a clipped reading lies
-# too near the ink), and the survey's misfinds the reviews of 2026-12-14 found were 0.75-2 mm.
+# method (``survey.own_square``, ``own_line``), at two places along it away from where the survey measured
+# it, and refuses the fit where a measured middle lies more than A2_CHECK_TOL from it, or the two places
+# lie more than A2_CHECK_TOL apart. Three marks give the fit six numbers and it has six, so it passes
+# through whatever the survey measured: a mark misfound by a millimetre shows only as 0.35-0.5 % of
+# stretch or 0.2-0.29° of shear, inside what printers and pouches do. Only measuring each mark again
+# shows it, and only at another place along it: a speck of print beside a leg, taken for the leg,
+# measures the same where the survey took it however often it is measured there (a review, 2026-12-14:
+# one 0.8 mm across, 2.2 mm right of the bottom-left upright, passed and put the corners 2.2 mm off). In
+# the simulators a right fit's marks measure again within 0.1 mm of it (0.13 where glare clips the paper on
+# one side of a mark: halfway to a clipped reading lies too near the ink), and the misfinds the reviews
+# found were 0.75-2 mm.
 A2_CHECK_TOL = 0.35
 A2_CHECK_REACH = 2.0  # mm either side of the fit a leg is looked for, when it isn't where the fit puts it
+# Where along each mark: the square across through rows CHECK_ROWS mm above and below its middle (its
+# ink and paper readings 1.3 mm or more inside its top and bottom edges) and down through columns as far
+# left and right of it; each leg across at CHECK_ALONG mm from its L's corner line (1.2 mm clear of the
+# other leg's ink) and CHECK_END_CLEAR mm short of its free end: 1.75 and 4.5 mm on the 3x3's 6 mm legs,
+# where the survey measured at 3, 1.75 and 7.9 on the deck box's 9.4 mm, where it measured at 4.7.
+CHECK_ROWS = 1.25
+CHECK_ALONG = 1.75
+CHECK_END_CLEAR = 1.5
 # A leg is a line that ends: the paper's edge, the pouch's sealed border and a card's print run on. Past
-# each leg's free end, on its centre line, the readings LEG_END mm on stand under the paper either side
-# of them (SIDE mm off) by no more than END_DEPTH of the leg's own depth, or the fit is on such a line.
+# each leg's free end, on its centre line, the readings LEG_END mm on and LEG_END_AGAIN mm on stand under
+# the paper either side of them (SIDE mm off) by more than END_DEPTH of the leg's own depth, and by
+# A2_CONTRAST, at both, or the fit is on such a line. One dip in the paper there isn't a line: a faint leg
+# is shallow, and a dip of 40-60 levels at one place refused a right fit (a review, 2026-12-14).
 LEG_END = 1.5
+LEG_END_AGAIN = 2.5
 END_DEPTH = 0.5
 
 
 @dataclass(frozen=True)
 class Measure:
-    """One measure the check after a fit takes on a2 (``driver.check_a2``): ``mark``'s square across
-    ("x") or down ("y") through its middle, or one leg across its centre line halfway along it, page
-    mm, and for a leg where its free end lies on that centre line."""
+    """One mark the check after a fit takes on a2 measures (``driver.check_a2``): ``mark``'s square across
+    ("x") or down ("y"), or one of its legs across its centre line, at each of the page points ``at``; and
+    for a leg, the points past its free end on its centre line (``end``)."""
 
     mark: str
     what: str
     axis: str
-    x: float
-    y: float
-    end: tuple[float, float] | None = None
+    at: tuple[tuple[float, float], ...]
+    places: tuple[str, ...]  # each of ``at`` in words: "above its middle", "near its corner"
+    end: tuple[tuple[float, float], ...] = ()
 
 
-def measures(frame: Frame, checks: list[Check]) -> list[Measure]:
-    """What the check after a fit on a2 measures for ``checks`` (``checks``, or ``legs``): the square
-    across and down for its middle, and each leg named, mark by mark in their order."""
-    half = frame.length / 2
-    out = []
-    for c in checks:
-        if not c.ink:
-            continue
-        if c.what == "the square":
-            out += [
-                Measure(c.mark, "the square across", "x", c.x, c.y),
-                Measure(c.mark, "the square down", "y", c.x, c.y),
-            ]
-            continue
-        _, (i, j), (sx, sy) = next(m for m in L_MARKS if m[0] == c.mark)
+def measures(frame: Frame) -> list[Measure]:
+    """What the check after a fit on a2 measures, mark by mark: the square across and down, then each
+    L's legs, at the places CHECK_ROWS, CHECK_ALONG and CHECK_END_CLEAR say."""
+    x0, y0, mid, r = frame.inset, frame.top, SQUARE / 2, CHECK_ROWS
+    out = [
+        Measure(
+            "top-left",
+            "the square across",
+            "x",
+            ((x0 + mid, y0 + mid - r), (x0 + mid, y0 + mid + r)),
+            ("above its middle", "below its middle"),
+        ),
+        Measure(
+            "top-left",
+            "the square down",
+            "y",
+            ((x0 + mid - r, y0 + mid), (x0 + mid + r, y0 + mid)),
+            ("left of its middle", "right of its middle"),
+        ),
+    ]
+    along = (CHECK_ALONG, frame.length - CHECK_END_CLEAR)
+    places = ("near its corner", "near its end")
+    ends = (frame.length + LEG_END, frame.length + LEG_END_AGAIN)
+    for name, (i, j), (sx, sy) in L_MARKS:
         cx, cy = frame.inset + i * frame.width, frame.top + j * frame.height
-        if c.what == "the vertical leg":
-            out.append(
-                Measure(c.mark, c.what, "x", cx, cy + sy * half, (cx, cy + sy * (frame.length + LEG_END)))
+        out.append(
+            Measure(
+                name,
+                "the vertical leg",
+                "x",
+                tuple((cx, cy + sy * d) for d in along),
+                places,
+                tuple((cx, cy + sy * d) for d in ends),
             )
-        else:
-            out.append(
-                Measure(c.mark, c.what, "y", cx + sx * half, cy, (cx + sx * (frame.length + LEG_END), cy))
+        )
+        out.append(
+            Measure(
+                name,
+                "the horizontal leg",
+                "y",
+                tuple((cx + sx * d, cy) for d in along),
+                places,
+                tuple((cx + sx * d, cy) for d in ends),
             )
+        )
     return out
 
 
@@ -352,6 +392,11 @@ def placement(frame: Frame) -> Check:
 
 
 BESIDE = 6.0  # mm right of the square's middle: past its right edge however far off it lies, if ink is under its middle
+# mm right of the square's middle the paper is read again on a2 where the paper BESIDE doesn't stand out
+# over the middle: 0.75 mm past the right edge of a square whose middle it is, on a glare patch over the
+# square that ends short of BESIDE (a review's simulator, 2026-12-14; Kelsien's square read 335 beside
+# paper clipped at 616).
+BESIDE_NEAR = SQUARE / 2 + 0.75
 
 
 def beside(frame: Frame) -> Check:
@@ -360,6 +405,13 @@ def beside(frame: Frame) -> Check:
     there on any sheet (``driver.locate``). The paper the readings near the square are judged against."""
     c = placement(frame)
     return replace(c, what="blank paper right of the square", x=c.x + BESIDE, ink=False, nudge=None)
+
+
+def beside_near(frame: Frame) -> Check:
+    """Blank paper BESIDE_NEAR right of the square's middle: ``beside`` on a2 when that doesn't stand out
+    over the middle (``driver.check_placement``)."""
+    c = placement(frame)
+    return replace(c, what="blank paper just right of the square", x=c.x + BESIDE_NEAR, ink=False, nudge=None)
 
 
 def turned(frame: Frame) -> Check | None:
@@ -707,23 +759,40 @@ class Seen:
     shift: float | None
     faint: bool = False  # nothing stood out: the paper read nearly as dark as the darkest reading
     span: float | None = None  # mm from the mark's first reading to its last, when it lies whole in the row
+    scale: Scale = TB63  # the readings' (TB63: ink high; a2: ink low)
 
 
-def see(row: Row, levels: list[int | None]) -> Seen:
+def see(row: Row, levels: list[int | None], scale: Scale = TB63) -> Seen:
     """The mark is the run of readings around the darkest one; each of its edges is where the
     readings fall below halfway to the paper on that side (the median of the row's last three
     readings there: on a good sheet the square had paper at 165 on its left and 232 on its right).
-    Its middle is that run's middle; a run that reaches a row's end has none."""
-    vals = [(p.offset, v) for p, v in zip(row.points, levels, strict=True) if v is not None]
+    Its middle is that run's middle; a run that reaches a row's end has none. On a2 ink reads low, so
+    the readings are judged turned over, and the peak and paper reported as read."""
+    sign = 1 if scale is TB63 else -1  # ink the higher, on either scale
+    vals = [(p.offset, sign * v) for p, v in zip(row.points, levels, strict=True) if v is not None]
     if len(vals) < 3:
-        return Seen(row, tuple(levels), None, None, None, None)
+        return Seen(row, tuple(levels), None, None, None, None, scale=scale)
     k = max(range(len(vals)), key=lambda i: vals[i][1])
     peak = vals[k][1]
     left = sorted(v for _, v in vals[:3])[1]
     right = sorted(v for _, v in vals[-3:])[1]
+
+    def span_of(vs: list[int]) -> tuple[int, int]:
+        lo_, hi_ = sign * vs[0], sign * vs[-1]
+        return (min(lo_, hi_), max(lo_, hi_))
+
     if peak - min(left, right) < CONTRAST:  # nothing in this row stands out: no mark
         ranked = sorted(v for _, v in vals)
-        return Seen(row, tuple(levels), peak, ranked[len(ranked) // 2], (ranked[0], ranked[-1]), None, True)
+        return Seen(
+            row,
+            tuple(levels),
+            sign * peak,
+            sign * ranked[len(ranked) // 2],
+            span_of(ranked),
+            None,
+            True,
+            scale=scale,
+        )
     lo = hi = k
     while lo > 0 and vals[lo - 1][1] >= (peak + left) / 2:
         lo -= 1
@@ -733,20 +802,32 @@ def see(row: Row, levels: list[int | None]) -> Seen:
     whole = lo > 0 and hi < len(vals) - 1
     shift = round((vals[lo][0] + vals[hi][0]) / 2 - row.middle, 2) if whole else None
     span = round(vals[hi][0] - vals[lo][0], 2) if whole else None
-    return Seen(row, tuple(levels), peak, away[len(away) // 2], (away[0], away[-1]), shift, span=span)
+    return Seen(
+        row,
+        tuple(levels),
+        sign * peak,
+        sign * away[len(away) // 2],
+        span_of(away),
+        shift,
+        span=span,
+        scale=scale,
+    )
 
 
 def verdict(seen: list[Seen], frame: Frame, flat: Flatness | None = None) -> list[str]:
-    """Plain lines: where the sheet sits, how it is turned and stretched, and which marks will be
-    hard for the scan; with ``flat``, whether blank paper beside the marks reads as paper, in the
-    words a cut stops or warns with. Where it sits is news, not advice: a cut finds the square up to
+    """Plain lines: where the sheet sits, how it is turned and stretched, and which marks will be hard
+    for the scan; with ``flat``, whether blank paper beside the marks reads as paper, in the words a cut
+    stops or warns with (TB63's lifting stop is the Cameo's own scan's, without the fast reading). Where it sits is news, not advice: a cut finds the square up to
     2.5 mm off without a search, and further off by its hunt (``driver.check_placement``)."""
     by = {(s.row.mark, s.row.what): s for s in seen}
+    tb63 = all(s.scale is TB63 for s in seen)
     out = []
     if flat is not None:
         stop = flat.stop()
         why = "" if stop is None or not stop.detail else f" ({stop.detail})"
-        out += [*([f"a cut stops here: {str(stop).split(chr(10))[0]}{why}"] if stop else []), *flat.notes()]
+        # TB63's lifting stop is the scan path's without the fast reading; on a2 only a reading with no number stops
+        where = "a cut by the Cameo's own scan stops here" if tb63 else "a cut stops here"
+        out += [*([f"{where}: {str(stop).split(chr(10))[0]}{why}"] if stop else []), *flat.notes()]
 
     def shift(mark: str, what: str) -> float | None:
         s = by.get((mark, what))
@@ -788,11 +869,11 @@ def verdict(seen: list[Seen], frame: Frame, flat: Flatness | None = None) -> lis
             )
         elif s.shift is None:
             out.append(f"{name}: no clear mark within the row: it may sit further off, or not read at all")
-        elif s.peak is not None and s.peak < INK:
+        elif tb63 and s.peak is not None and s.peak < INK:
             out.append(
                 f"{name}: never reads as full ink (peak {s.peak}, paper {s.paper}): hard for the scan to find"
             )
-        if s.paper is not None and s.paper < 135:
+        if tb63 and s.paper is not None and s.paper < 135:
             out.append(
                 f"{name}: the paper reads unusually bright ({s.paper}): glare, a lifted sheet, or no print behind it"
             )
