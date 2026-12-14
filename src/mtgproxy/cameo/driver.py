@@ -248,7 +248,14 @@ def cut(
                     placed = check_placement(s, job.frame, log)
                     starts = follow(starts, job.frame, placed)  # the square sits off: so does the sheet
                     job = replace(job, frame=placed)
-                    flat = check_flat(s, job.frame, log)
+                    # On the sensor's own registration nothing reads the flatness: the later TB63 checks
+                    # (held, kept_place) ignore a2 levels, and a reading that comes back as no number
+                    # stops the survey as it would stop here. Its pass along the top costs 4 s a sheet.
+                    flat = (
+                        sensing.Flatness((), None, sensing.A2_SCALE)
+                        if register == "sensor"
+                        else check_flat(s, job.frame, log)
+                    )
                     log("prescan", seconds=round(time.monotonic() - t_pre, 2), sensor=bool(s.sensor))
             except CutError:
                 lights_back(s, slot)  # the next job's scan, checked or not, gets its light

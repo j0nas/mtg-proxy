@@ -260,7 +260,10 @@ three. Replayed on every logged load, the check takes 96 readings where it took 
 75 unchanged), 20 s where it took 25 at 0.21 s a reading. All 134 loads that cut pass, the fit they would
 cut through within 0.006 mm of before, and 46 of the other 48 as before. The logs also say what a reading
 costs: 0.18 s after a move under 1.75 mm, 0.27-0.3 s after one of 2-10 mm, 1.0 s after one of 200 mm and
-1.4 s after 340. Costed that way, the check took 30 s in the reviewer's model and takes 21.
+1.4 s after 340. Costed that way, the check took 30 s in the reviewer's model and takes 21. The flatness pass
+before the survey went too on this path (4 s a sheet in 94 logged runs): its quiet points along the top
+fed nothing after the rework, since the later TB63 checks ignore a2 levels and the survey stops on a
+reading with no number as the pass did. `--register scan` still reads them.
 
 Half the readings was the aim, and it can't be had without giving up a rule. A leg's place needs its ink
 and the paper either side, for halfway on each side, and two readings within 0.35 mm of each other either

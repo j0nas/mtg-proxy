@@ -689,7 +689,9 @@ between ink and paper read either side of it (`sensing.A2`). Before the survey, 
 ink when it stands out so from the paper 6 mm right of it; the hunt reads the paper past every reading it
 takes, and the portrait check the paper beside the square where a portrait sheet has it. Placed right,
 the placement and the flatness readings take 5.5 s (13 readings) against 41 s on TB63; a sheet 3 mm off
-is hunted and found in about 8 s (up to 44 readings).
+is hunted and found in about 8 s (up to 44 readings). The sensor's own registration skips the flatness
+pass along the top (4 s): nothing after it reads those levels, and a reading with no number stops the
+survey as it would stop there.
 Everything after the scan is still TB63. Where `a2` can't be used (another firmware than V1.04, or no
 number in answer), a cut registering with the sensor, the default, stops before reading the sheet,
 says so, and offers the Cameo's own scan from the stop's menu; a cut with `--register scan` reads
@@ -703,7 +705,7 @@ too far out and a sheet miscut with every check green. A scan over 16 s is logge
 
 Every cut registers with the debug sensor (`--register sensor`, the default since 2026-11-11);
 `--register scan` uses the Cameo's own scan instead, and so does `--no-check`; a stop's menu offers it
-too. After the placement and flatness readings it finds every mark (`survey.py` in a2 mode, 60-100
+too. After the placement it finds every mark (`survey.py` in a2 mode, 60-100
 readings), fits the page to them, refuses a fit that isn't square or whose marks are not as far apart
 as printed, and measures every mark again at two more places along it, where the fit puts it there
 (`driver.check_a2`, about 96 readings): the square across through rows 1.25 mm above and below its

@@ -1,5 +1,5 @@
 """The debug sensor's whole registration (``cut --register sensor``) on a simulated laminated sheet
-(``a2_sheet``): the placement, the flatness readings, the survey, its fit and the check after it,
+(``a2_sheet``): the placement, the survey, its fit and the check after it,
 through ``driver.cut``. Whatever moves on the sheet (``a2_sheet.conditions``: patches from x0.4 to
 x1.5, a slope across every mark, glare, a bump or a step in brightness beside a mark, a blurred spot,
 noise, faint marks), a right frame fits within 0.1 mm of where the marks lie and passes the check, and
@@ -77,6 +77,14 @@ def test_a_right_frame_fits_within_a_tenth_of_a_millimetre_and_passes_the_check(
     assert max(off) <= (0.15 if condition in WITHIN_015 else 0.1), off
     (checked,) = [fields for e, fields in events if e == "sensor_check"]
     assert checked["failed"] == [] and mat.drawn
+
+
+def test_the_sensors_own_registration_skips_the_flatness_pass():
+    # The quiet points along the top (driver.check_flat) feed nothing on this path: the later TB63
+    # checks ignore a2 levels. Skipping them saves the head's 4 s trip along the top of every sheet.
+    events, mat, off = register(BOX)
+    assert not [e for e, _ in events if e == "quiet"]
+    assert max(off) <= 0.1 and mat.drawn
 
 
 @pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
