@@ -706,10 +706,15 @@ Every cut registers with the debug sensor (`--register sensor`, the default sinc
 too. After the placement and flatness readings it finds every mark (`survey.py` in a2 mode, 60-100
 readings), fits the page to them, refuses a fit that isn't square or whose marks are not as far apart
 as printed, and measures every mark again at two more places along it, where the fit puts it there
-(`driver.check_a2`, about 120 readings): the square across through rows 1.25 mm above and below its
+(`driver.check_a2`, about 96 readings): the square across through rows 1.25 mm above and below its
 middle and down through columns 1.25 mm either side of it, each leg across its centre line 1.75 mm from
 its L's corner and 1.5 mm short of its free end, away from where the survey measured each, with the
-survey's own method but starting from the fit. A place that measures more than 0.35 mm from the fit
+survey's own method but starting from the fit. It knows where each edge should lie, so each place first
+reads, in one sweep across the mark, the mark's ink and the paper either side and the places halving to
+each edge reads when the fit is right, then measures from them, halving on only where an edge lies
+elsewhere; the square's four ink corners are read once for the row and the column through them, the
+second place past a leg's end is read only where the first shows a line, and the check starts at the
+top-right L, where the survey ends. A place that measures more than 0.35 mm from the fit
 refuses it, and so do two places along one mark more than 0.35 mm apart, an L whose legs measure unlike
 each other in width (the narrower under 0.7 of the wider, where the logged loads came to 0.78 at the
 least), and a line running on past a leg's free end at both 1.5 and 2.5 mm past it, standing out by
@@ -732,17 +737,18 @@ whole frame shifted and every single mark misfound by 0.75-2 mm either way on ei
 mark, fits through a speck beside a leg, and fits on the pouch's band, the paper's edge, the sealed
 border and a card's print. In an independent model of the sensor (`tools/sensor_sim`, written by a
 reviewer from the logged profiles: glare of any shape, clipping, a spot with a halo, noise and jitter,
-the machine's own shear), 600 random sheets within what must register fit and pass 568 times (490
-before these checks), within 0.029 mm of the marks (median; 0.062 at the 90th percentile, 0.29 the
+the machine's own shear), 600 random sheets within what must register fit and pass 570 times (490
+before these checks), within 0.028 mm of the marks (median; 0.061 at the 90th percentile, 0.33 the
 worst), and every single mark misfound and every frame shifted on 40 of them is refused. Where it is
 off, it is glare with a sharp edge running along a faint leg, which leaves a sliver of the leg that
-measures like one: such fits pass up to 0.41 mm off (0.54 before the width rule), and an unprinted
+measures like one: such fits pass up to 0.40 mm off (0.54 before the width rule), and an unprinted
 nozzle streak along a mark's whole edge moves it up to 0.29 mm. The 3x3's top-right L printed within a
 millimetre of a sealed pouch's edge (the print 2.5 mm nearer that edge than the layout says) measures as one line with
 the dark line at the paper's edge, and the fit comes out 0.3-0.4 mm wide and passes. No TB123 runs;
 the cut goes through the fit in the mat's own frame, with the cut offset added. A sheet takes about
-200 a2 readings, 35-45 s, from the placement to ready to cut in the simulators (130-190 and 25-35 s
-while the check measured each mark once). With nothing cut it stops where a mark can't be found or measured, and on firmware
+175-200 a2 readings, 37-42 s at 0.21 s a reading, from the placement to ready to cut in the simulators
+(the survey and the check 171 on the replayed logs' loads, median), where halving to every edge in the
+check took about 25 more, 5 s (130-190 readings and 25-35 s while the check measured each mark once). With nothing cut it stops where a mark can't be found or measured, and on firmware
 other than V1.04, where the stop's menu offers the Cameo's own scan. The test sheet's gauges cut true
 with it on 2026-11-11, with the sensor 19.2 mm right of the blade (`reading.SENSOR_RIGHT`) and the cut
 offset measured against the scan; the bottom row came out a fraction of a millimetre low (the fit

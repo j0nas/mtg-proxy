@@ -247,6 +247,43 @@ to 0.2 mm off, the clipped side's halfway lying too near the ink (pinned in that
 faint leg and a streak along a mark's whole edge, above. Each mark's check costs about 10 readings more
 than before, a sheet some 10 s. Not yet run on the Cameo.
 
+Later the same day the check got cheaper (d13361e). It measured each place as the survey searches, halving
+from a mark's ink towards its paper, though it knows where the fit puts each edge. Each place now first
+reads, in one sweep across the mark, the mark's ink, the paper either side and the places halving to each
+edge reads on a right fit (`survey.verify_line`, `verify_square_edges`), and then measures by the same
+rules, which find those readings already taken; the square skips the halving step that only shows its edge
+lies nearer, eight readings a place for ten. The square's four ink corners lie on both the row and the
+column the check reads through them, 0.01-0.03 mm apart, and are read once (`driver.SHARE`). The second
+place past a leg's end is read only where the first shows a line, since a line must run on at both. And
+the check starts at the top-right L, where the survey ends (`driver.VISIT`): two long moves where it made
+three. Replayed on every logged load, the check takes 96 readings where it took 120 (median; the survey's
+75 unchanged), 20 s where it took 25 at 0.21 s a reading. All 134 loads that cut pass, the fit they would
+cut through within 0.006 mm of before, and 46 of the other 48 as before. The logs also say what a reading
+costs: 0.18 s after a move under 1.75 mm, 0.27-0.3 s after one of 2-10 mm, 1.0 s after one of 200 mm and
+1.4 s after 340. Costed that way, the check took 30 s in the reviewer's model and takes 21.
+
+Half the readings was the aim, and it can't be had without giving up a rule. A leg's place needs its ink
+and the paper either side, for halfway on each side, and two readings within 0.35 mm of each other either
+side of each edge to place it: seven, which it already took. Interpolating across 0.6 mm put the square
+0.04 mm off on most replayed runs (`survey.GAP`), and on an edge as sharp as the logs' sharpest one reading
+at the expected edge, interpolated to the ink, reads an offset about three times over; paper read nearer
+than 1.25 mm lies in the leg's blur. The savings are the square's halvings and corners, the second place
+past each end, and the moves.
+
+A first try read two readings 0.35 mm apart centred on where the fit puts each edge, the tightest bracket
+for a clean edge. It took as few readings and passed a glare spot on the square's edge a little closer, but
+found a pale unprinted streak just inside the square's edge more often than halving does: where one ran
+along the whole edge the cut came out 0.28-0.31 mm off over three noise streams of the reviewer's model,
+against 0.24-0.29. Reading the halving's own places, each mark measures from the same readings as before.
+In the reviewer's model, before and after: 600 sheets pass 568 and 570 times (two right fits the width rule
+refused now pass), within 0.029 and 0.028 mm (median; 0.062 and 0.061 at the 90th percentile; the worst
+0.29 and 0.33, one sheet whose bottom-left L measures 0.15 mm off and whose fit came out 0.25-0.36 mm off
+over 16 noise streams on the code before); every single misfind (1,920), shifted frame (280), erased mark
+or leg (420) and speck beside a leg is refused as before; a glare spot on the square's edge passes up to
+0.16 mm off (0.18), a glare edge along a faint leg 0.40 (0.41), a streak along a whole edge 0.28 (0.29).
+Its squares read narrower at halfway than the logged loads' (4.86-5.21 mm), their edges more often short
+of the halving's last places, and the check takes about 100 readings there. Not yet run on the Cameo.
+
 ## 2026-12-14: two reviews found the a2 fix of the same day passing fits a millimetre off
 
 The entry below describes four commits (92c1dc2, da57607, e499ad8, 45d972c) that judged every a2 mark
