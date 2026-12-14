@@ -183,15 +183,37 @@ def test_no_square_anywhere_near_stops_before_the_scan():
     assert b"TB123" not in sheet.sent and sheet.light is False
 
 
-def test_blank_paper_that_reads_like_ink_beside_a_mark_is_a_sheet_lifting():
-    # NOT measured on a lifted sheet (no a2 reading of one exists): a quiet point under half the
-    # reference's level stops the cut, as TB63's ink-like blank paper did.
+def test_blank_paper_that_reads_dark_beside_a_mark_doesnt_stop_the_run():
+    # One a2 reading beside a mark can't tell a sheet lifting off the mat from a dim patch of film:
+    # until 2026-12-14 a quiet point under half the top margin's paper stopped the run, and it stopped
+    # sheets that cut on the next load. The marks themselves are judged after it, against paper read
+    # round each on the same load.
     f = FRAME
     sheet = A2Sheet(dark=lambda x, y: abs(x - (f.inset + f.width - 3)) < 1.5 and abs(y - (f.top + 3)) < 1.5)
-    with pytest.raises(session.CutError, match=r"lifts off the mat at its top-right corner") as e:
-        run(sheet)
-    assert "reads 140" in e.value.detail
-    assert b"TB123" not in sheet.sent and sheet.light is False
+    record = run(sheet)
+    assert [f["level"] for e, f in record if e == "quiet" and f["mark"] == "top-right"] == [140]
+    assert cut_once(sheet)
+
+
+@pytest.mark.parametrize(
+    ("quiet", "top"),
+    [
+        ((482, 428, 426), 279),  # laminate-3x3 21:30 on 2026-12-13: "too dark to tell from ink"
+        ((537, 416, 358), 287),  # 21:31, the same sheet; it cut on the next load, the top margin at 337
+        ((563, 258, 559), 540),  # raggadragga-mana-hog-side 14:51: "lifts off the mat at its top-right"
+    ],
+)
+def test_the_flatness_readings_that_stopped_fine_sheets_dont_stop_a2(quiet, top):
+    from mtgproxy.cameo import sensing
+
+    marks = sensing.quiet(FRAME)
+    flat = sensing.Flatness(tuple(zip(marks, quiet, strict=True)), top, sensing.A2_SCALE)
+    assert flat.stop() is None and flat.warnings() == []
+    assert all(flat.paper_beside(c.mark) for c in marks)
+    no_reading = sensing.Flatness(
+        ((marks[0], None), *zip(marks[1:], quiet[1:], strict=True)), top, sensing.A2_SCALE
+    )
+    assert "top-left" in str(no_reading.stop())
 
 
 def test_a_dim_square_is_ink_against_the_paper_beside_it_and_the_checks_after_the_scan_still_pass():

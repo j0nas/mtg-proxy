@@ -474,7 +474,6 @@ def sensor_registered(s: Session, job: Job, log: SessionLog, flat: sensing.Flatn
             lambda y, x: sensor.sense(y, x)[0] if sensor.reaches(x) else None,  # None: out of reach
             partial(_on_mat, f),
             log,
-            flat.paper_here,
             mode=survey.A2_MODE,
         )
         found = replace(f, fit=fit)
@@ -651,7 +650,10 @@ def check_placement(s: Session, frame: Frame, log: SessionLog) -> Frame:
     few millimetres from where it was laid every time, laid against the mat's edge, laminated and fed
     in, and that is no news to the operator. Found nowhere, a landscape sheet is read once more where
     the square lies when the sheet is loaded portrait, as it leaves the printer (``sensing.turned``):
-    ink there says so. Either way nothing is scanned.
+    ink there says so. Either way nothing is scanned. On the debug sensor (a2) the middle is ink when
+    it reads under half the paper read beside it, whatever either reads (``sensing.A2``): until
+    2026-12-14 paper there under 300 was taken for none, and 550 stood in for it, so a square on a dim
+    patch of film beside paper as dim stopped the run as a sheet lifting off the mat (``locate``).
 
     Until 2026-10-28 a middle that read ink passed the frame unmoved, and so did a sheet up to 2.5
     mm off: the readings after it and the scan then assumed the frame. On 2026-10-28 two Betor runs
@@ -695,7 +697,9 @@ def check_placement(s: Session, frame: Frame, log: SessionLog) -> Frame:
         if t is not None:
             t_level, t_reply = read_loaded(s, frame, t)
             log("placement_turned", x=t.x, y=t.y, level=t_level, reply=t_reply)
-            if t.reads(t_level, None, sc) is True:
+            # on a2 against the paler of the two readings by the square, which found no square there
+            near = None if sc is sensing.TB63 else palest(sc, [v for v in (level, paper) if v is not None])
+            if t.reads(t_level, near, sc) is True:
                 raise CutError(
                     "The sheet lies portrait, as it comes out of the printer. Nothing was cut.\n"
                     "Turn it a quarter turn anticlockwise so the square is top-left, reload and try again."
@@ -872,7 +876,7 @@ def locate(
         log("locate", edge="beside", x=side.x, y=side.y, level=beside, reply=reply)
     if ink is None or c.reads(ink, beside if sc.blank(beside) else None, sc) is not True:
         return None
-    if beside is not None and not sc.blank(beside):
+    if beside is not None and not sc.blank(beside):  # TB63 only: on a2 any reading is the paper's level here
         raise sensing.press_down(
             ["top-left"],
             f"blank paper {LOCATE_SPAN:g} mm right of the square's middle reads {beside}, like its ink ({ink})",

@@ -454,6 +454,68 @@ def test_a_dark_band_wider_than_a_leg_is_still_passed_over():
     assert search(read, 0.3, 580) is None
 
 
+def row(marks, paper, slope=0.0, band=None, sigma=0.45, ink=0.17):
+    """a2 readings along a row through ``marks`` ((from, to) mm, printed 0.075 mm wider each side) seen
+    through a Gaussian spot: ``paper`` at 0 rising ``slope`` (a share) per mm, ink ``ink`` of it, and
+    the pouch's band (0.24 of it) from ``band`` mm leftwards."""
+
+    def phi(v):
+        return 0.5 * (1 + math.erf(v / math.sqrt(2)))
+
+    def read(t: float) -> int:
+        light = 1 - (1 - ink) * sum(
+            phi((b + 0.075 - t) / sigma) - phi((a - 0.075 - t) / sigma) for a, b in marks
+        )
+        if band is not None:
+            light -= 0.76 * phi((band - t) / sigma)
+        return min(616, round(paper * (1 + slope * t) * light))
+
+    return read
+
+
+@pytest.mark.parametrize(("paper", "slope"), [(410, 0.0), (232, 0.0), (870, 0.0), (420, 0.05), (420, -0.05)])
+def test_the_square_is_measured_against_the_paper_round_it_on_a2(paper, slope):
+    # bun-ball 13:23 on 2026-11-29: paper round the square 404-433, the quiet point above it 578.
+    # Halfway from 100 to that point (339) lay at 0.8 of the square's own contrast: the far edge went
+    # 0.4 mm out, no reading past the near edge came out paper, and the size placed it, 0.4 mm off.
+    read = row([(0.0, 5.0)], paper, slope)
+    got = survey.own_square_side(read, 2.3, read(2.3), survey.A2_MODE)
+    assert got == pytest.approx(2.5, abs=0.03)
+    if (paper, slope) == (410, 0.0):
+        old = survey.square_side(read, 2.3, read(2.3), 578, replace(survey.A2_MODE, own=False))
+        assert old - 2.5 > 0.3
+
+
+def test_a_band_against_the_squares_near_edge_leaves_it_to_the_size_on_a2():
+    read = row([(0.0, 5.0)], 560, band=-0.6)  # the pouch's band half a millimetre from the square
+    got = survey.own_square_side(read, 2.5, read(2.5), survey.A2_MODE)
+    assert got == pytest.approx(2.5, abs=0.1)
+
+
+def test_ink_that_runs_on_past_the_far_edge_is_no_square_on_a2():
+    read = row([(-20.0, 20.0)], 560)  # a pouch's band, or a card
+    assert survey.own_square_side(read, 2.5, read(2.5), survey.A2_MODE) is None
+
+
+def test_a_search_that_starts_on_a_legs_flank_measures_it_from_its_darkest():
+    # kotis-rest 10:54 on 2026-11-15, replayed: the search's first reading to stand out lay 0.75 mm
+    # from the leg's centre, its paper either side read 1.25 mm out landed on the leg itself, and the
+    # leg measured infinitely wide and was passed over. It is measured from the darkest reading round it.
+    read = row([(6.0, 7.1)], 580)
+    got = survey.search(read, 4.807, 5.2, None, survey.LEG_WIDTH, survey.LEG_EDGE, 3, survey.A2_MODE)
+    assert got is not None and got.centre == pytest.approx(6.55, abs=0.03)
+
+
+@pytest.mark.parametrize("quiet", [616, 232, None])
+def test_a_leg_on_a_dim_patch_is_found_whatever_the_quiet_point_read(quiet):
+    # Until 2026-12-14 the search gave up after eight readings with none above halfway from 100 to the
+    # quiet point (358 for a quiet point at 616): blank paper at 232 beside a leg on a patch at x0.4 read
+    # like ink there, and the leg was given up on.
+    read = row([(1.4, 2.4)], 232)
+    got = survey.search(read, 0.0, 5.2, quiet, survey.LEG_WIDTH, survey.LEG_EDGE, 3, survey.A2_MODE)
+    assert got is not None and got.centre == pytest.approx(1.9, abs=0.03)
+
+
 def test_the_sensor_mode_without_the_debug_sensor_says_so_before_reading_anything():
     mat = Mat()  # answers no a2
     _, log = record()

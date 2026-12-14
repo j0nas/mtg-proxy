@@ -4,93 +4,16 @@ moves by half from patch to patch, so the check has to pass a right frame wherev
 and still refuse a frame that landed off the marks: shifted a millimetre or more, or on the pouch's
 band, the paper's edge or a card's print.
 
-The sheet here is read the way the sensor reads a laminated sheet: a Gaussian spot (SPOT), print
-that spreads past its edges (SPREAD), and blank paper 580, black ink 100 (0.17 of it), the pouch's
-band past the paper's edge 140, all clipped at the ADC's top (616). Across a leg it reads 0.34 of the
-paper on the centre line, then 0.54, 0.71, 0.86 and 0.95 at 0.5, 0.75, 1 and 1.25 mm off it, where the
-2026-11-11 test sheet read 0.26, 0.53, 0.74, 0.88 and 0.96 (output/cut/a2-test4)."""
+The sheet is the one ``a2_sheet.Laminate`` simulates, read through a spot fitted to the profiles of
+the 2026-11-11 test sheet."""
 
-import math
 from dataclasses import replace
 
 import pytest
 
-from mtgproxy.cameo import driver, proof, sensing, session
-from test_cameo_survey import FRAME as SHEET_3X3
+from a2_sheet import BOX, SHEET_3X3, Laminate, cards, conditions, corners
+from mtgproxy.cameo import driver, sensing, session
 from test_cameo_survey import record
-
-# The paper deck box: landscape A4, marks 5 mm in, 287 x 200 mm apart, 9.4 mm legs.
-BOX = session.Frame(page_w=297, page_h=210, inset=5, width=287, height=200, length=9.4)
-PAPER, INK, BAND, CLIP = 580, 100, 140, 616
-SPOT = 0.45  # mm: the Gaussian spot's sigma
-SPREAD = 0.075  # mm the print runs past each edge: a 1 mm leg prints about 1.15 mm wide
-AT = (12.0, 8.0)  # where the paper's corner lies on the mat
-
-
-def _phi(v: float) -> float:
-    return 0.5 * (1 + math.erf(v / math.sqrt(2)))
-
-
-def _cover(box: tuple[float, float, float, float], x: float, y: float) -> float:
-    """How much of the spot at (x, y) falls on ``box`` (x0, y0, x1, y1)."""
-    x0, y0, x1, y1 = box
-    return (_phi((x1 - x) / SPOT) - _phi((x0 - x) / SPOT)) * (_phi((y1 - y) / SPOT) - _phi((y0 - y) / SPOT))
-
-
-def marks(f: session.Frame) -> list[tuple[str, tuple[float, float, float, float]]]:
-    """Each printed mark's rectangles, page mm, by mark: the square, and each L as its upright leg
-    and the rest of its level leg (so the corner isn't counted twice)."""
-    t, e = f.thickness / 2 + SPREAD, SPREAD
-    x0, y0 = f.inset, f.top
-    out = [("top-left", (x0 - e, y0 - e, x0 + proof.SQUARE + e, y0 + proof.SQUARE + e))]
-    for name, (i, j), (sx, sy) in proof.L_MARKS:
-        cx, cy = f.inset + i * f.width, f.top + j * f.height
-        ey = cy + sy * (f.length + e)
-        out.append((name, (cx - t, min(cy - t, ey), cx + t, max(cy + t, ey))))
-        ex, near = cx + sx * (f.length + e), cx - sx * t
-        out.append((name, (min(near, ex), cy - t, max(near, ex), cy + t)))
-    return out
-
-
-class Laminate:
-    """A laminated sheet as a2 reads it (mat mm): its paper's corner ``at``; ``gain`` (page x, y) →
-    how bright the film reads there, the same for paper and ink; ``faint`` the marks printed faint,
-    with the share of light each reflects (black ink 0.17); ``art`` grey rectangles of card print.
-    Past the paper's edge lies the pouch's dark band (a2-test3: 133-152), or with ``border`` the
-    pouch's sealed border, which reads brighter than the ADC's top, behind a dark line about a
-    millimetre wide at the paper's edge (the 3x3 sheets of 2026-12-13: 160-210, then 616)."""
-
-    def __init__(self, f=BOX, gain=lambda x, y: 1.0, faint=None, art=(), at=AT, border=False):
-        self.f, self.gain, self.at, self.border = f, gain, at, border
-        faint = faint or {}
-        self.boxes = [(box, faint.get(name, INK / PAPER)) for name, box in marks(f)]
-        self.boxes += [(box, shade) for box, shade in art]
-        if border:  # the paper's edge: 0.3 mm inside it to 0.7 mm past it, on all four sides
-            w, h = f.page_w, f.page_h
-            self.boxes += [
-                ((w - 0.3, -1, w + 0.7, h + 1), 0.3),
-                ((-0.7, -1, 0.3, h + 1), 0.3),
-                ((0.3, -0.7, w - 0.3, 0.3), 0.3),
-                ((0.3, h - 0.3, w - 0.3, h + 0.7), 0.3),
-            ]
-
-    def level(self, mx: float, my: float) -> int:
-        x, y = mx - self.at[0], my - self.at[1]
-        on_paper = _cover((0, 0, self.f.page_w, self.f.page_h), x, y)
-        light = on_paper + (1 - on_paper) * (1.2 if self.border else BAND / PAPER)
-        light -= sum((1 - shade) * _cover(box, x, y) for box, shade in self.boxes)
-        return min(CLIP, round(PAPER * self.gain(x, y) * light))
-
-    def fit(self, shift=(0.0, 0.0), across=1.0, down=1.0) -> session.Fit:
-        """The fit that puts the page where it lies, ``shift`` (x, y) mm off, its marks ``across`` and
-        ``down`` times as far apart."""
-        f = self.f
-        return session.Fit(
-            (f.inset, f.top),
-            (self.at[0] + f.inset + shift[0], self.at[1] + f.top + shift[1]),
-            (across, 0.0),
-            (0.0, down),
-        )
 
 
 class Sensor:
@@ -115,17 +38,6 @@ def checked(sheet: Laminate, fit: session.Fit) -> tuple[list[str], list]:
     frame = replace(sheet.f, fit=fit)
     failed = driver.check_marks(Machine(sheet), frame, log, flat, scale=sensing.A2_SCALE)
     return failed, events
-
-
-def corners(tl: float, tr: float, bl: float, ripple: float = 0.0):
-    """A gain per corner of the sheet, and within each a ripple of ``ripple`` either way every few mm
-    (blank paper round one mark read 0.63-1.0 of its palest on sheets that cut)."""
-
-    def gain(x: float, y: float) -> float:
-        g = tl if x < 148 and y < 105 else tr if y < 105 else bl
-        return g * (1 + ripple * math.sin(x / 1.7) * math.cos(y / 2.3))
-
-    return gain
 
 
 # --- a right frame passes, wherever the patches fall -------------------------------------------
@@ -242,6 +154,54 @@ def test_the_square_on_a_cards_print_fails():
     sheet = Laminate(art=art)
     failed, _ = checked(sheet, sheet.fit((25.0, 25.0)))
     assert any(line.startswith("top-left,") for line in failed)
+
+
+WRONG = {  # (fit kwargs, sheet kwargs, the mark that must fail; None: any)
+    "1 mm right": ({"shift": (1, 0)}, {}, None),
+    "1 mm up": ({"shift": (0, -1)}, {}, None),
+    "2 mm left": ({"shift": (-2, 0)}, {}, None),
+    "2 mm down": ({"shift": (0, 2)}, {}, None),
+    "1 mm both ways": ({"shift": (1, 1)}, {}, None),
+    "top-right L on the paper's edge": ("edge across", {}, "top-right"),
+    "top-right L past it, on the sealed border": ("past across", {"border": True}, "top-right"),
+    "bottom-left L on the paper's edge": ("edge down", {}, "bottom-left"),
+    "every mark above the paper, on the sealed border": ({"shift": (0, -11)}, {"border": True}, None),
+    "the square on a card's print": ({"shift": (25.0, 25.0)}, {"cards": True}, "top-left"),
+}
+
+
+@pytest.mark.parametrize("f", [BOX, SHEET_3X3], ids=["deck box", "3x3"])
+@pytest.mark.parametrize("condition", conditions(BOX))
+@pytest.mark.parametrize("wrong", WRONG)
+def test_a_wrong_frame_fails_whatever_the_film_does(f, condition, wrong):
+    # each condition of a2_sheet.conditions (patches, a slope across the marks, a blurred spot, the
+    # quiet point on another patch), and a frame a millimetre or two off, on the pouch, on the paper's
+    # edge or on a card's print
+    fit_kw, sheet_kw, mark = WRONG[wrong]
+    art = (cards(f) or (((20.0, 20.0, 80.0, 90.0), 0.4),)) if sheet_kw.get("cards") else ()
+    sheet = Laminate(f, art=art, border=sheet_kw.get("border", False), **conditions(f)[condition])
+    w, h = f.page_w - f.inset, f.page_h - f.top  # the paper's right and bottom edges, from the top-left mark
+    fit = (
+        {
+            "edge across": lambda: sheet.fit(across=w / f.width),
+            "past across": lambda: sheet.fit(across=(w + 2.5) / f.width),
+            "edge down": lambda: sheet.fit(down=h / f.height),
+        }[fit_kw]()
+        if isinstance(fit_kw, str)
+        else sheet.fit(**fit_kw)
+    )
+    failed, _ = checked(sheet, fit)
+    marks = {line.split(",")[0] for line in failed}
+    if (
+        "shift" in str(fit_kw)
+        and mark is None
+        and wrong != "every mark above the paper, on the sealed border"
+    ):
+        # a leg across the shift misses its ink, at both Ls but where one L's paper points span 0.56-1.0
+        # of each other (a bright patch on one, beyond the 0.63-1.0 of the sheets that cut): the palest
+        # of them can pass that L's leg read 0.75 mm off as ink, and the other L fails alone
+        assert marks & {"top-right", "bottom-left"}, failed
+    assert failed and (mark is None or mark in marks), failed
 
 
 # --- the logged readings of 2026-12-14 ----------------------------------------------------------

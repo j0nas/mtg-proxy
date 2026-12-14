@@ -653,7 +653,11 @@ reads 255, like ink; mid-top: 171"). One such sheet
 had been stuck down on a mat lying on a chair cushion: the waves were too slight to see, and
 re-laying it on a table fixed it. Paper above 220 there is only a warning ("The paper by the
 top-right mark reads dark: the sheet may lift there, and the mark may misread"), and the check after
-the scan catches a misread. Sheets that registered read 95-223 beside their marks.
+the scan catches a misread. Sheets that registered read 95-223 beside their marks. On the debug sensor
+(a2, below) one reading beside a mark can't tell a corner lifting off the mat from a dim patch of film:
+judged against the top margin's paper, it stopped fine laminated sheets that cut on a later load
+(2026-12-13). There the readings are logged and stop the run only when the sensor gives none; each mark
+is judged in the survey and the check after it against paper read round it on the same load.
 Each reading stores a light level in the machine's slot 4, which the scan never uses (it checks
 that first, and gives the scan its own light back afterwards: TB63 leaves the light where its ramp
 stopped, and TB123 starts with the light as it finds it).
@@ -665,12 +669,15 @@ commands until power-off (`protocol.UNLOCK`), of which the driver sends only `a0
 without the cutting area's clamp, which the square needs with the sensor 19.2 mm right of the blade.
 `protocol.cmd` refuses any lowercase, `protocol.debug` accepts only those commands: two of the set
 (`q`, `m`) never return. `a2` reads the other way round from TB63: paper 545-615, black ink 65-160
-(the pouch's border 616, saturated), so its thresholds are relative to the paper read beside the mark:
-ink is under half of it, paper at least three quarters (`sensing.A2`). Placed right, the placement and
-the flatness check take 5.5 s (13 readings) against 41 s on TB63; a sheet 3 mm off is hunted and found
-in 7-8 s (19-22 readings). Everything after the scan is still TB63. On another firmware than V1.04, or
-when `a2` doesn't answer with a number, the whole thing runs on TB63 as before, and the terminal says
-so. The a2 lifting thresholds are not validated: no a2 reading of a lifted sheet exists yet.
+(the pouch's border 616, saturated) on the sheet it was measured on. On laminated sheets the film's
+brightness moves by x0.4 to x1.5 from patch to patch, ink with it, and the patches move with every
+reload, so blank paper on a dim patch reads as low as ink on a bright one: on a2 a reading is ink or
+paper only as a share of blank paper read near it on the same load, never against a fixed level
+(`sensing.A2`). Before the survey, the square's middle is ink when it reads under half the paper 6 mm
+right of it, whatever either reads. Placed right, the placement and the flatness readings take 5.5 s
+(13 readings) against 41 s on TB63; a sheet 3 mm off is hunted and found in 7-8 s (19-22 readings).
+Everything after the scan is still TB63. On another firmware than V1.04, or when `a2` doesn't answer
+with a number, the whole thing runs on TB63 as before, and the terminal says so.
 
 After the scan every L leg also has blank paper read 2.5 mm either side of it (2.0 mm on the 3x3):
 one ink reading on a leg proved nothing where the pouch's border and the mat read as dark as ink,
@@ -680,7 +687,7 @@ too far out and a sheet miscut with every check green. A scan over 16 s is logge
 
 Every cut registers with the debug sensor (`--register sensor`, the default since 2026-11-11);
 `--register scan` keeps the Cameo's own scan as the fallback, and `--no-check` uses it too. After the placement and flatness check it finds every mark (`survey.py` in a2 mode, about
-46 readings, 12 s), fits the page to them, refuses a fit that isn't square or whose marks are not as
+75 readings, 20 s), fits the page to them, refuses a fit that isn't square or whose marks are not as
 far apart as printed, and reads every mark again through the fit. That second look judges each mark
 against blank paper read round that same mark on the same load (`driver.check_a2`): the palest of its
 paper points is its paper, each paper point must read at least 0.55 of it, and its ink under half of
@@ -725,10 +732,19 @@ the square by its four edges and each L by both edges of both legs, halfway alon
 6 mm either side for the bottom-left L's upright leg (about 1.2° of turn) and placing the rest from
 what that says. An edge is pinned by halving between ink and paper and interpolating between the
 last two readings, and a line's centre is the middle of its two edges, so ink spread and the spot's
-blur cancel. On the debug sensor each leg's edges lie halfway between its own darkest reading and the
-paper read 1.75 mm either side of it on the same load (`survey.own_line`), so a faint leg measures as
-wide as a black one; Kelsien's faint top-right legs (2026-12-14) measured 0.02-0.35 mm wide against
-the quiet point's level and were passed over. Print that isn't a mark (a card, a pouch's band, glare) shows as the wrong width and is
+blur cancel. On the debug sensor every mark is measured against what it reads itself on the same load,
+and nothing read before the survey (`survey.own_line`, `own_search`, `own_square_side`): each leg's
+edges lie halfway between its own darkest reading and the paper read 1.25 mm either side of it, and
+each of the square's edges halfway between its ink 1.25 mm inside it and the paper 1.25 mm past it,
+with paper's level running in a line between the paper readings either side, so a sheet brighter on
+one side of a mark doesn't move it. A search takes a reading for a line where it reads under 0.75 of
+the paper read near it, and measures it from its darkest reading. Kelsien's faint top-right legs
+(2026-12-14) measured 0.02-0.35 mm wide against the quiet point's level and were passed over, and the
+square measured halfway to that point put fits 0.26-0.45 mm narrow on sheets whose paper round it read
+0.56-0.83 of it; two such fits cut, 0.3 mm narrow (`docs/lessons.md`). In the simulator (`tests/test_cameo_register_a2.py`) the fit lands within 0.1 mm of
+the marks with each corner x0.4 to x1.5 as bright, a slope of 30-50 % over 10 mm across every mark, the
+spot blurred by half again, and the quiet point on a brighter or dimmer patch than its mark, alone and
+together. Print that isn't a mark (a card, a pouch's band, glare) shows as the wrong width and is
 passed over. The page is fitted to the marks as the firmware fits its frame, and refused unless its
 edges come out square to 0.4° and the marks as far apart as printed to 1.5 %. About 30 readings,
 100 s; the job is then cut through that fit, in the same machine frame the readings were taken in.
