@@ -1,8 +1,9 @@
 """The debug sensor's whole registration (``cut --register sensor``) on a simulated laminated sheet
 (``a2_sheet``): the placement, the flatness readings, the survey, its fit and the check after it,
 through ``driver.cut``. Whatever moves on the sheet (``a2_sheet.conditions``: patches from x0.4 to
-x1.5, a slope across every mark, a blurred spot, the quiet point on another patch than its mark), a
-right frame fits within 0.1 mm of where the marks lie and passes the check, and the job is cut.
+x1.5, a slope across every mark, glare, a bump or a step in brightness beside a mark, a blurred spot,
+noise, faint marks), a right frame fits within 0.1 mm of where the marks lie and passes the check, and
+the job is cut; within 0.15 mm where the paper on one side of a mark reads past the ADC's top.
 
 Until 2026-12-14 the survey and the flatness check judged each mark against the quiet point read
 beside it before the survey, and fixed levels (A2_INK, A2_PAPER, A2_PAPER_MIN) measured on one sheet:
@@ -14,7 +15,21 @@ from dataclasses import replace
 
 import pytest
 
-from a2_sheet import BOX, SHEET_3X3, Laminate, cards, conditions, corners, lifted, quiet_points, slope, spot
+import a2_sheet
+from a2_sheet import (
+    BOX,
+    CLIPS,
+    SHEET_3X3,
+    WITHIN_015,
+    Laminate,
+    cards,
+    conditions,
+    corners,
+    lifted,
+    quiet_points,
+    slope,
+    spot,
+)
 from mtgproxy.cameo import driver, protocol, session
 from test_cameo_survey import A2Mat, outline, record
 
@@ -54,9 +69,19 @@ def register(f: session.Frame, at=LAID, turn: float = 0.0, **sheet_kw):
 @pytest.mark.parametrize("condition", conditions(BOX))
 def test_a_right_frame_fits_within_a_tenth_of_a_millimetre_and_passes_the_check(f, condition):
     events, mat, off = register(f, **conditions(f)[condition])
-    assert max(off) <= 0.1, off
+    assert max(off) <= (0.15 if condition in WITHIN_015 else 0.1), off
     (checked,) = [fields for e, fields in events if e == "sensor_check"]
     assert checked["failed"] == [] and mat.drawn
+
+
+@pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
+@pytest.mark.parametrize("condition", sorted(CLIPS))
+def test_what_moves_a_fit_past_a_tenth_of_a_millimetre_is_the_adc_clipping_the_paper(
+    f, condition, monkeypatch
+):
+    monkeypatch.setattr(a2_sheet, "CLIP", 10**6)
+    _, _, off = register(f, **conditions(f)[condition])
+    assert max(off) <= 0.06, off
 
 
 @pytest.mark.parametrize("turn", [0.6, -0.9])
@@ -70,15 +95,14 @@ def test_a_turned_sheet_on_a_patchy_lifted_film_fits_as_well(turn):
 # --- the limits ------------------------------------------------------------------------------------
 
 
-def test_a_faint_leg_seen_through_a_blurred_spot_is_refused_not_misfitted():
-    # A leg printed faint (0.62 of the light, the faintest of 2026-12-13 and 12-14: 0.7 of its paper
-    # at its darkest) seen through a spot a quarter wider reads 0.75-0.77 of its paper at its darkest:
-    # it no longer stands out (A2_FAINT), and the survey says it can't find the mark. With the spot as
-    # on a flat sheet it is found and cut (test_cameo_check_a2, test_cameo_survey).
-    with pytest.raises(session.CutError, match=r"Couldn't find the top-right mark"):
-        register(BOX, faint={"top-right": 0.62}, blur=lambda x, y: 1.25)
-    _, mat, off = register(BOX, faint={"top-right": 0.62})
+def test_a_leg_too_faint_to_stand_out_is_refused_not_misfitted():
+    # A leg printed at 0.8 of the light (0.86 of its paper at its darkest, fainter than any the logs
+    # read) through a spot half as wide again is found and fits; one at 0.95 stands under A2_CONTRAST
+    # over its paper and the survey says it can't find the mark.
+    _, mat, off = register(BOX, faint={"top-right": 0.8}, blur=lambda x, y: 1.5)
     assert max(off) <= 0.1 and mat.drawn
+    with pytest.raises(session.CutError, match=r"Couldn't find the top-right mark"):
+        register(BOX, faint={"top-right": 0.95})
 
 
 def test_a_faint_leg_on_a_patch_past_the_adcs_top_is_refused():
@@ -88,21 +112,20 @@ def test_a_faint_leg_on_a_patch_past_the_adcs_top_is_refused():
         register(BOX, faint={"top-right": 0.62}, gain=corners(1.0, 1.5, 1.0))
 
 
-def test_a_dim_patch_on_the_3x3s_quiet_point_is_refused_by_the_check_not_misfitted():
-    # On the 3x3 the check's paper point inside each L lies 0.5 mm from the quiet point. A patch there
-    # reading under A2_CHECK_PAPER (0.55) of the paper outside the L fails the check, though the survey
-    # fits the sheet right: nothing is cut.
+def test_a_dim_patch_on_the_3x3s_quiet_point_no_longer_matters():
+    # On the 3x3 the earlier check's paper point inside each L lay 0.5 mm from the quiet point, and a
+    # patch there under 0.55 of the paper outside the L refused a right fit. Nothing is judged there now.
     f = SHEET_3X3
-    with pytest.raises(session.CutError, match=r"a second look didn't confirm the top-right mark") as e:
-        register(f, gain=spot(quiet_points(f), 0.4, 1.5))
-    assert "below the horizontal leg: read" in e.value.detail
-    assert "203.0" in e.value.detail.split(" mm apart")[0]
+    _, mat, off = register(f, gain=spot(quiet_points(f), 0.4, 1.5))
+    assert max(off) <= 0.1 and mat.drawn
 
 
 def test_a_patch_two_and_a_half_times_as_bright_is_refused_not_misfitted():
-    # x2.5: paper clips at 616 and a black leg's darkest reading (0.34 of 1450) at 0.8 of it no longer
-    # stands out. Up to x2 with a slope of 30 % over 10 mm the sheet still fits within 0.1 mm.
-    with pytest.raises(session.CutError, match=r"Couldn't find the (bottom-left|top-right) mark"):
+    # x2.5: paper clips at 616 and a black mark's darkest readings (0.34 of 1450 on a leg) no longer
+    # stand out. Up to x2 with a slope of 30 % over 10 mm the sheet still fits within 0.1 mm.
+    with pytest.raises(
+        session.CutError, match=r"Couldn't find the (top-left square|bottom-left mark|top-right mark)"
+    ):
         register(BOX, gain=slope(BOX, 0.03, 60, lambda x, y: 2.5))
     _, mat, off = register(BOX, gain=slope(BOX, 0.03, 60, lambda x, y: 2.0))
     assert max(off) <= 0.1 and mat.drawn

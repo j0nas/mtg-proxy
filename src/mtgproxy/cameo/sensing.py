@@ -17,13 +17,14 @@ not to): ink in the middle of the square and on each L leg's centre line, paper 
 square. A frame off by about half a millimetre or more fails it. A leg needs no paper reading: it
 is 1 mm wide, so its centre reads paper once the frame is off by about 0.4 mm across it, and
 nothing else printed comes within 3 mm of it. The 5 mm square needs its four. On the debug sensor
-(a2), after the sensor's own fit, the same points are judged mark by mark against the paper read
-round that mark on the same load (``check_paper``, ``driver.check_a2``).
+(a2), after the sensor's own fit, each mark is measured again where the fit puts it instead
+(``measures``, ``driver.check_a2``).
 
 ``quiet`` is blank paper beside each mark, read before the scan where the placement found the
 sheet: on TB63 it must read as paper, or the sheet lifts off the mat at that corner and an ink reading
 at that mark would prove nothing (``Flatness``). On the debug sensor (a2) one reading can't tell that
-from a dim patch of film, and only a point that gives no reading stops the run (``A2.lifted``).
+from a dim patch of film: the readings are logged, and only one that came back as no number stops the
+run, as the link it is (``no_reading``).
 ``lifts_by_square`` reads the same out of the check's paper readings beside the square, after the scan
 (``LIFT``).
 """
@@ -83,6 +84,7 @@ class Tb63:
 
     name = "TB63"
     nominal_paper = PAPER
+    follows_paper = True  # an edge's paper is the palest reading taken there so far
 
     def blank(self, level: int | None) -> bool:
         """Reads as paper."""
@@ -103,6 +105,11 @@ class Tb63:
     def halfway(self, paper: int) -> float:
         """The level halfway from paper to full ink: an edge lies where readings cross it."""
         return (FULL + paper) / 2
+
+    def cut(self, paper: int, ink: int) -> float:
+        """The level an edge crosses: halfway from ``paper`` to full ink, not to ``ink``, a middle near
+        the square's edge reading dim (``driver.locate``)."""
+        return self.halfway(paper)
 
     def inkward(self, level: int, cut: float) -> bool:
         """``level`` lies on the ink side of ``cut``."""
@@ -137,127 +144,121 @@ class Tb63:
 # level in ``reading`` (2026-11-11, output/cut/a2-test3, a2-test4, g9-scale): blank paper 545-615, black
 # ink and the 1 mm legs 65-160, the bare mat beside the pouch about 140, the pouch's border above the
 # paper 616 (saturated), the ADC's top near 616. An edge goes from paper to ink in about a millimetre.
-# Those levels belong to that sheet: on laminated sheets brightness moves by x0.4 to x1.5 from patch to
-# patch, ink with it, and the patches move with every reload (2026-12-14: one corner's blank paper read
-# 217-259 on one load and 616 on another, its ink 28-52 and 335). Blank paper on a dim patch reads as low
-# as ink on a bright one, so on a2 no reading is judged against a level, nor against one reading taken
-# elsewhere before: each is ink or paper only as a share of blank paper read near it on the same load.
-# The survey and the check after its fit read that paper round each mark themselves (``survey.own_*``,
-# ``check_paper``); before the survey, the placement judges the square's middle against the paper read
-# 6 mm right of it (``A2.reads``). Until 2026-12-14 a reading under 300 (A2_PAPER_MIN) was taken for no
-# paper at all, and 550 stood in for it, and the survey and the flatness check judged each mark against
-# the quiet point read beside it (``Flatness``), the survey with halfway to an edge from A2_INK: a mark on a
-# patch dimmer or brighter than its quiet point stopped the run, or its square measured 0.26-0.45 mm off
-# (docs/lessons.md, 2026-12-14).
-A2_PAPER = 550  # paper's level where no reading answered at all (``nominal_paper``), and nowhere else
-# What black ink read on that sheet, for one thing only: halfway from it to the paper beside the square,
-# where ``driver.locate`` pins the square's edges before the survey to place the survey's first looks
-# (``A2.halfway``). Locate runs only where the square's middle reads under half that paper, so for any
-# paper above 100 the halfway lies between that ink and that paper, whatever the patch. Taken as a share
-# of the paper instead (0.18, 100 against 550), it moved 6 of the 232 logged placements by a halving step
-# (0.37-0.75 mm), and 4 of the 5 that went on to a survey further from where the survey found the square.
-A2_INK = 100
-A2_INK_FRACTION = 0.5  # ink: under this fraction of the paper read beside it (ink reads under 0.3 of it)
-A2_PAPER_FRACTION = 0.75  # paper: at least this fraction of the reference (blank paper read 0.88 or more)
-# Faint marks. On 2026-12-13 two laminated sheets read their top-right L's legs at 193-316 beside paper
-# at 316-450 (0.55-0.7 of it), and the square at 132-224, where the 17 sheets before read the legs at
-# 104-149 and the square at 68-107; the bottom-left L read as dark as ever. The legs never reach halfway
-# to full ink, so the survey pins every leg's edges halfway between its own darkest reading and the
-# paper read beside it (``survey.own_line``), and the check passes a mark whose darkest reading is
-# under A2_FAINT of the paper right beside it on every side (``faint``). Those legs read 0.63-0.67 of
-# that paper. The survey takes a reading for a mark only where it reads under A2_FAINT of the paper
-# read near it (``survey.own_search``, ``own_square_side``).
-A2_FAINT = 0.75
-# The check after a fit on a2 (``driver.check_marks``): every mark against the palest of the blank-paper
-# points read round it on the same load (``check_paper``). Over the 139 right fits in output/cut to
-# 2026-12-14 (134 that cut, and 5 the earlier rule refused: Kelsien's and Anti-Venom's deck boxes), each
-# mark's darkest ink reading came to at most 0.65 of that paper, each of its blank-paper points to at
-# least 0.63 of it, and each faint leg to at most 0.67 of the paper 1.25 mm either side of it.
-# The survey holds the paper either side of a leg, and past the square's near edge, to the same share
-# before it takes it for blank paper (``survey.own_line``, ``own_square_side``).
-A2_CHECK_PAPER = 0.55  # blank paper: at least this share of the palest paper round its mark
+# Those levels belong to that sheet. A reading is clip(gain x reflectance + offset), and on laminated
+# film both move from patch to patch and with every reload: gain by x0.4 to x1.5, and glare adds light to
+# ink and paper alike (2026-12-14: one corner's blank paper read 217-259 on one load with its ink at 28-52,
+# and clipped at 614-616 on another with the square at 335, an ink share of 0.54 or more where black ink
+# on even film reads 0.17). So on a2 nothing is judged against a fixed level, a share of paper, or the
+# palest or darkest of readings taken round a mark: a reading stands out by A2_CONTRAST levels under the
+# paper read beside it, and every mark lies where readings cross halfway between its ink and the paper
+# read either side of it, on the same load (``survey.own_*``). A reading at the ADC's top (616) says
+# the level is at least that; one that gave no number says nothing. Until 2026-12-14 the survey, the check
+# after it and the placement judged readings as shares of paper (ink under half of it, a faint mark under
+# 0.75 of it) or against fixed levels (A2_INK 100, A2_PAPER 550, A2_PAPER_MIN 300) or the palest paper
+# round a mark, and passed fits a millimetre off on a patchy sheet (docs/lessons.md, 2026-12-14).
+#
+# A reading stands out from the paper beside it, on a2, when that paper reads A2_CONTRAST levels or more
+# over it. Repeat readings of one point on one load differ by 2 levels (median of 120 pairs in output/cut)
+# and 7 at the 95th percentile, up to 38 on an edge, where 0.01 mm moves the reading; the faintest mark
+# the logs read stood 74 levels under the paper beside it (Kelsien's top-right upright on 2026-12-14 at
+# 14:27: 267 beside 341), 114 the next. Blank paper itself differs by more than that over a few
+# millimetres (up to 149 levels round one square), which is why a mark is a line or a square of the
+# right width with paper either side, never one reading.
+A2_CONTRAST = 40
+
+# The check after a fit on a2 (``driver.check_a2``) measures each mark again, with the survey's own
+# method, about where the fit puts it (``survey.own_square``, ``own_line``), and refuses the fit where a
+# measured middle lies more than A2_CHECK_TOL from it. Three marks give the fit six numbers and it has six,
+# so it passes through whatever the survey measured: a mark misfound by a millimetre shows only as
+# 0.35-0.5 % of stretch or 0.2-0.29° of shear, inside what printers and pouches do. Only measuring each
+# mark again, from another start, shows it. In the simulator a right fit's marks measure again within
+# 0.1 mm of it (0.13 where glare clips the paper on one side of a mark: halfway to a clipped reading lies
+# too near the ink), and the survey's misfinds the reviews of 2026-12-14 found were 0.75-2 mm.
+A2_CHECK_TOL = 0.35
+A2_CHECK_REACH = 2.0  # mm either side of the fit a leg is looked for, when it isn't where the fit puts it
+# A leg is a line that ends: the paper's edge, the pouch's sealed border and a card's print run on. Past
+# each leg's free end, on its centre line, the readings LEG_END mm on stand under the paper either side
+# of them (SIDE mm off) by no more than END_DEPTH of the leg's own depth, or the fit is on such a line.
+LEG_END = 1.5
+END_DEPTH = 0.5
 
 
-def check_paper(levels: list[int | None]) -> int | None:
-    """The paper a mark's readings are judged against, on a2: the palest of its blank-paper points,
-    read on the same load (None: none answered). Near the ADC's top (616) a reading clips, so the
-    paper is at least that: every threshold below is then a share of too little, and a pass stands."""
-    return max((v for v in levels if v is not None), default=None)
+@dataclass(frozen=True)
+class Measure:
+    """One measure the check after a fit takes on a2 (``driver.check_a2``): ``mark``'s square across
+    ("x") or down ("y") through its middle, or one leg across its centre line halfway along it, page
+    mm, and for a leg where its free end lies on that centre line."""
+
+    mark: str
+    what: str
+    axis: str
+    x: float
+    y: float
+    end: tuple[float, float] | None = None
 
 
-def check_ink(level: int | None, paper: int | None) -> bool:
-    """Ink on a2: under A2_INK_FRACTION of the mark's paper (``check_paper``)."""
-    return level is not None and paper is not None and level < A2_INK_FRACTION * paper
-
-
-def check_blank(level: int | None, paper: int | None) -> bool:
-    """Blank paper on a2: at least A2_CHECK_PAPER of the mark's paper. Ink, the pouch's band past
-    the paper's edge (about 140) and the paper's edge itself read well under it."""
-    return level is not None and paper is not None and level >= A2_CHECK_PAPER * paper
-
-
-def faint(peak: int | None, beside: list[int | None], paper: int | None) -> bool:
-    """A faint mark on a2: its darkest reading ``peak`` is under A2_FAINT of the blank paper right
-    beside it on every side (``beside``: a leg's SIDE mm either side, or the square's four paper
-    points), each of which reads as paper (``check_blank``). A frame off by about 0.75 mm or more
-    puts one of those points on the mark's own ink, and the paper round the pouch's band or a card's
-    print never reads as paper."""
-    return (
-        peak is not None
-        and bool(beside)
-        and all(check_blank(v, paper) and v is not None and peak < A2_FAINT * v for v in beside)
-    )
+def measures(frame: Frame, checks: list[Check]) -> list[Measure]:
+    """What the check after a fit on a2 measures for ``checks`` (``checks``, or ``legs``): the square
+    across and down for its middle, and each leg named, mark by mark in their order."""
+    half = frame.length / 2
+    out = []
+    for c in checks:
+        if not c.ink:
+            continue
+        if c.what == "the square":
+            out += [
+                Measure(c.mark, "the square across", "x", c.x, c.y),
+                Measure(c.mark, "the square down", "y", c.x, c.y),
+            ]
+            continue
+        _, (i, j), (sx, sy) = next(m for m in L_MARKS if m[0] == c.mark)
+        cx, cy = frame.inset + i * frame.width, frame.top + j * frame.height
+        if c.what == "the vertical leg":
+            out.append(
+                Measure(c.mark, c.what, "x", cx, cy + sy * half, (cx, cy + sy * (frame.length + LEG_END)))
+            )
+        else:
+            out.append(
+                Measure(c.mark, c.what, "y", cx + sx * half, cy, (cx + sx * (frame.length + LEG_END), cy))
+            )
+    return out
 
 
 class A2:
-    """Debug-sensor readings: paper high (about 580 on a flat, even sheet), ink low (65-160), and every
-    judgement a share of blank paper read near the reading on the same load."""
+    """Debug-sensor readings before the survey (the placement and its hunt): paper high, ink low, and a
+    reading ink only where it stands A2_CONTRAST under the paper read beside it on the same load."""
 
     name = "a2"
-    nominal_paper = A2_PAPER
+    nominal_paper = None  # no level stands for a2's paper: what wasn't read is unknown
+    follows_paper = False  # the paper an edge is judged against is the one read beside the mark
 
     def blank(self, level: int | None) -> bool:
-        """Can stand for the paper beside a mark: any reading that answered. Whether it is paper shows
-        only against the readings judged by it, which must read under half of it to be ink: a reference
-        on ink or the pouch's band makes nothing read as ink, never the other way round."""
+        """Can stand for the paper beside a mark: any reading that answered."""
         return level is not None
 
     def reads(self, level: int | None, paper: int | None = None) -> bool | None:
-        if level is None:
+        """True: ``level`` stands A2_CONTRAST or more under ``paper``, the paper read beside it (the square's
+        ink, or its edge under the spot: what follows measures which); False: it doesn't; None: either
+        is unknown. Until 2026-12-14 ink read under half the paper: a square under glare (335 beside paper
+        clipped at 616, Kelsien 14:27) or at 0.54-0.58 of it (a laminated 3x3 at 21:12 on 2026-12-13)
+        wasn't, and the run hunted or stopped."""
+        if level is None or paper is None:
             return None
-        ref = A2_PAPER if paper is None else paper
-        return True if level < A2_INK_FRACTION * ref else False if level >= A2_PAPER_FRACTION * ref else None
+        return paper - level >= A2_CONTRAST
 
     def dim(self, level: int | None, paper: int | None) -> bool:
-        """Between ink and paper against the paper beside it: the square's edge under the spot."""
-        return level is not None and paper is not None and self.reads(level, paper) is None
+        """Nothing reads between on a2: a reading stands out or it doesn't (``reads``)."""
+        return False
 
-    def halfway(self, paper: int) -> float:
-        """Halfway from ``paper`` to black ink (A2_INK): before the survey only (``driver.locate``)."""
-        return (A2_INK + paper) / 2
+    def cut(self, paper: int, ink: int) -> float:
+        """The level an edge between ``ink`` and ``paper``, both read on this load, crosses: halfway."""
+        return (paper + ink) / 2
 
     def inkward(self, level: int, cut: float) -> bool:
         return level <= cut
 
     def paler(self, a: int, b: int) -> int:
         return max(a, b)
-
-    def paper_under(self, paper: int, level: int) -> int:
-        return paper
-
-    def inkiest(self, levels: list[int]) -> int:
-        return min(levels)
-
-    def lifted(self, level: int | None, reference: int | None) -> bool:
-        """A quiet point that gave no reading. One reading beside a mark can't tell a sheet lifting off
-        the mat (darker, by the TB63 readings of 2026-10-26) from a dim patch of film, and patches from x0.4
-        to x1.5 put blank paper anywhere from 0.27 of the top margin's up. Judged against the top margin
-        (under half of it, or that paper under 300), the check stopped fine sheets: on 2026-12-13 one
-        laminated 3x3 twice for the top margin at 279 and 287, the quiet points at 1.25-1.87 times that,
-        and it cut on the next load; another for the paper inside its top-right L at 0.48 of the top
-        margin, which cut two loads later at 0.58. The survey and the check after its fit judge each mark
-        against paper read round it on the same load and refuse what doesn't read like the print."""
-        return level is None
 
     def low_contrast(self, level: int | None, reference: int | None) -> bool:
         return False
@@ -371,6 +372,19 @@ def turned(frame: Frame) -> Check | None:
         return None
     c = placement(frame)
     return replace(c, what="the square, on a sheet loaded portrait", x=frame.page_h - c.y, y=c.x)
+
+
+def turned_beside(t: Check) -> Check:
+    """Blank paper beside the square of a sheet loaded portrait (``turned``): BESIDE right of its middle
+    on the page, which lies BESIDE below it as the sheet is loaded. The a2 reading at ``t`` is judged
+    against it (``driver.check_placement``)."""
+    return replace(
+        t,
+        what="blank paper beside the square, on a sheet loaded portrait",
+        y=t.y + BESIDE,
+        ink=False,
+        nudge=None,
+    )
 
 
 LEG_PAPER = 2.5  # mm from a leg's centre line to the blank paper read beside it: a 1 mm leg reads
@@ -527,6 +541,16 @@ def mark_name(mark: str) -> str:
     return "the top-left square" if mark == "top-left" else f"the {mark} mark"
 
 
+def no_reading(names: list[str], why: str) -> CutError:
+    """The stop for a debug-sensor reading (a2) at the corners ``names`` that came back as no number: the
+    link to the Cameo, not the sheet (``Flatness.stop``)."""
+    return CutError(
+        f"The Cameo's sensor gave no reading by the {corners(names)}. Nothing was cut.\n"
+        "Switch the Cameo off and on, reload the mat and try again.",
+        why,
+    )
+
+
 def press_down(names: list[str], why: str) -> CutError:
     """The stop for a sheet that lifts off the mat at the corners ``names``, ``why`` the readings
     that say so. A rescan can't help: on 2026-10-26 and 10-28 every rescan read darker."""
@@ -548,11 +572,14 @@ class Flatness:
     scale: Scale = TB63
 
     def _lifted(self, level: int | None) -> bool:
-        return self.scale.lifted(level, self.reference)
+        """TB63 only: on a2 one reading beside a mark can't tell a sheet lifting off the mat from a dim
+        patch of film, nor say what an ink reading means (``stop``)."""
+        return self.scale is TB63 and TB63.lifted(level, self.reference)
 
     def paper_beside(self, mark: str) -> bool:
-        """Blank paper beside ``mark`` read as paper, so an ink reading on that mark means ink. A
-        mark without a quiet point has nothing to compare with: False."""
+        """Blank paper beside ``mark`` read as paper on TB63, so an ink reading on that mark means ink. A
+        mark without a quiet point has nothing to compare with: False. On a2 nothing is judged by it
+        (``driver.check_marks`` judges TB63's ink by the paper it reads round each mark itself)."""
         return any(c.mark == mark and not self._lifted(level) for c, level in self.readings)
 
     def paper_here(self, mark: str) -> int | None:
@@ -571,8 +598,23 @@ class Flatness:
         return f"mid-top: {'no reading' if self.reference is None else self.reference}"
 
     def stop(self) -> CutError | None:
-        """Why the scan can't be trusted, when blank paper beside a mark doesn't read as paper: the
-        sheet lifts off the mat at that mark's corner (``press_down``)."""
+        """Why the scan can't be trusted, when blank paper beside a mark doesn't read as paper on TB63:
+        the sheet lifts off the mat at that mark's corner (``press_down``). On a2 only a reading that came
+        back as no number stops the run, and as what it is, the link and not the sheet (``no_reading``):
+        one reading beside a mark can't tell a sheet lifting off the mat from a dim patch of film, and
+        judged against the top margin it stopped fine sheets (2026-12-13: a laminated 3x3 twice for its
+        top margin at 279 and 287, the quiet points at 1.25-1.87 times that, which cut on the next load;
+        Raggadragga's top-right at 0.48 of the top margin, which cut two loads later at 0.58)."""
+        if self.scale is A2_SCALE:
+            none = [c for c, level in self.readings if level is None]
+            if not none:
+                return None
+            return no_reading(
+                [c.mark for c in none],
+                "the debug sensor's reading (a2) of blank paper "
+                + " and ".join(c.what for c in none)
+                + " came back as no number",
+            )
         dark = [(c, level) for c, level in self.readings if self._lifted(level)]
         if not dark:
             return None

@@ -36,8 +36,11 @@ class A2Sheet(Sheet):
             elif text == "a2" and self.unlocked:
                 y, x = self.g9
                 px, py = x + reading.SENSOR_RIGHT - self.at[0], y - self.at[1]
-                level = INK if inked(px, py) else self.ink_level(px, py)
-                self.pending.append(f"{level if self.light else 2:5d}\x03".encode())
+                self.pending.append(f"{self.a2_level(px, py) if self.light else 2:5d}\x03".encode())
+
+    def a2_level(self, px: float, py: float) -> int:
+        """What a2 reads at page (px, py)."""
+        return INK if inked(px, py) else self.ink_level(px, py)
 
     def ink_level(self, px, py) -> int:
         return 140 if self.dark(px, py) else PAPER
@@ -209,11 +212,116 @@ def test_the_flatness_readings_that_stopped_fine_sheets_dont_stop_a2(quiet, top)
     marks = sensing.quiet(FRAME)
     flat = sensing.Flatness(tuple(zip(marks, quiet, strict=True)), top, sensing.A2_SCALE)
     assert flat.stop() is None and flat.warnings() == []
-    assert all(flat.paper_beside(c.mark) for c in marks)
-    no_reading = sensing.Flatness(
-        ((marks[0], None), *zip(marks[1:], quiet[1:], strict=True)), top, sensing.A2_SCALE
+
+
+def test_an_a2_reading_that_gives_no_number_stops_as_the_link_not_as_a_lifting_sheet():
+    # On a2 a quiet point with no reading is a reply that wasn't a number: until 2026-12-14 the run
+    # stopped saying the sheet lifted off the mat and to press it down
+    from mtgproxy.cameo import sensing
+
+    marks = sensing.quiet(FRAME)
+    flat = sensing.Flatness(((marks[0], 500), (marks[1], None), (marks[2], 480)), 520, sensing.A2_SCALE)
+    stop = flat.stop()
+    assert stop is not None and "lifts" not in str(stop) and "Press" not in str(stop)
+    assert str(stop) == (
+        "The Cameo's sensor gave no reading by the top-right corner. Nothing was cut.\n"
+        "Switch the Cameo off and on, reload the mat and try again."
     )
-    assert "top-left" in str(no_reading.stop())
+    assert (
+        stop.detail
+        == "the debug sensor's reading (a2) of blank paper inside the top-right L came back as no number"
+    )
+
+
+class GlareA2Sheet(A2Sheet):
+    """``A2Sheet`` read through glare: every a2 level times ``gain`` plus ``offset``, clipped at 616."""
+
+    def __init__(self, *a, gain=1.0, offset=0.0, **kw):
+        super().__init__(*a, **kw)
+        self.gain, self.offset = gain, offset
+
+    def a2_level(self, px: float, py: float) -> int:
+        return min(616, round(super().a2_level(px, py) * self.gain + self.offset))
+
+
+@pytest.mark.parametrize(
+    ("gain", "offset"),
+    [
+        (0.6, 275),  # Kelsien 14:27 on 2026-12-14: the square 335, its paper clipped at 616
+        (0.485, 241),  # laminate-3x3 21:12 on 2026-12-13: the square's middle 284-302, its paper 523
+    ],
+)
+def test_a_square_under_glare_is_found_where_it_lies(gain, offset):
+    # Until 2026-12-14 the square's middle was ink under half the paper beside it: these two read 0.54
+    # and 0.55 of it, and the run hunted, or stopped "Couldn't find the sheet's top-left square".
+    sheet = GlareA2Sheet(gain=gain, offset=offset)
+    record = run(sheet)
+    (located,) = [f for e, f in record if e == "located"]
+    assert located["paper_at"] == pytest.approx((3.0, 3.0), abs=0.45)
+    assert not any(e == "hunt" for e, _ in record) and cut_once(sheet)
+
+
+def test_a_square_under_glare_lying_off_is_hunted_against_the_paper_past_each_reading():
+    sheet = GlareA2Sheet(at=(6.0, 6.0), gain=0.6, offset=275)
+    record = run(sheet)
+    (located,) = [f for e, f in record if e == "located"]
+    assert any(e == "hunt" for e, _ in record)
+    assert located["paper_at"] == pytest.approx((6.0, 6.0), abs=0.2) and cut_once(sheet)
+
+
+class PortraitA2Sheet(A2Sheet):
+    """A landscape sheet on the mat as it leaves the printer, portrait, its square top-right where
+    ``sensing.turned`` puts it, reading ``square`` on a patch reading ``near``; ``paper`` elsewhere."""
+
+    def __init__(self, *a, square=148, near=380, paper=232, **kw):
+        super().__init__(*a, **kw)
+        self.square, self.near, self.paper_ = square, near, paper
+
+    def a2_level(self, px: float, py: float) -> int:
+        tx, ty = FRAME.page_h - 7.5, 7.5  # the square's middle, as loaded
+        if abs(px - tx) <= 2.5 and abs(py - ty) <= 2.5:
+            return self.square
+        return self.near if abs(px - tx) <= 8 and abs(py - ty) <= 8 else self.paper_
+
+
+def test_a_portrait_sheet_on_a_patchy_film_is_told_to_turn_a_quarter():
+    # The square read where a portrait sheet has it is judged against paper read beside it there. Until
+    # 2026-12-14 it was judged against half the paler of the two readings by the missing square, on
+    # another patch: 148 beside paper at 232 there was no ink, and the stop said it couldn't find the
+    # square instead.
+    sheet = PortraitA2Sheet()
+    with pytest.raises(session.CutError, match=r"The sheet lies portrait, as it comes out of the printer"):
+        run(sheet)
+    assert b"TB123" not in sheet.sent
+
+
+def test_the_scan_path_judges_its_tb63_ink_by_the_tb63_paper_round_each_mark():
+    # With the debug sensor open on --register scan, the readings before the scan are a2 and say nothing
+    # on TB63's scale: an ink reading at a mark counts only where that mark's own paper points read as
+    # paper on TB63 after the scan. Until 2026-12-14 any a2 reply before the scan counted.
+    class Sheet247(A2Sheet):
+        def write(self, data: bytes) -> None:
+            n = len(self.pending)
+            super().write(data)
+            if self.scanned and b"TB63" in data:
+                y, x = self.head
+                px, py = x + FRAME.inset, y + FRAME.top
+                tr = abs(px - (FRAME.inset + FRAME.width)) < 12 and abs(py - FRAME.top) < 12
+                if tr and not inked(px, py):
+                    self.pending[n:] = [b"  247\x03"]
+
+    sheet = Sheet247(ink=255, paper=130)
+    record = []
+
+    class Log(session.SessionLog):
+        def __call__(self, event, **fields):
+            record.append((event, fields))
+
+    j = job((3.0, 3.0))
+    with pytest.raises(session.CutError):
+        driver.cut(j, sheet, Log(None), [driver.default_start(j.frame)], check=True)
+    checks = [f for e, f in record if e == "check" and f["mark"] == "top-right"]
+    assert checks and all(f["unproven"] for f in checks if f["ink"])
 
 
 def test_a_dim_square_is_ink_against_the_paper_beside_it_and_the_checks_after_the_scan_still_pass():

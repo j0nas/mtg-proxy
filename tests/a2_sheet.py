@@ -10,10 +10,17 @@ the 2026-11-11 test sheet read 0.26, 0.53, 0.74, 0.88 and 0.96 (output/cut/a2-te
 What moves on a laminated sheet, each a function of where on the page it is read: ``gain``, how
 bright the film reads there, ink and paper alike (patches x0.4 to x1.5 from corner to corner on the
 sheets of 2026-12-14, ``corners``; a slope across a mark, ``slope``; a bright or dim spot where the
-quiet point is read, ``spot``), and ``blur``, how much wider the spot reads there than on a sheet
-lying flat (a sheet lifting off the mat by less than the eye can see)."""
+quiet point is read, ``spot``; a bump or a step in brightness a millimetre or two from a mark, ``bump``,
+``step``), ``offset``, light added to ink and paper alike (glare: Kelsien's top-left on 2026-12-14 read
+paper clipped at 614-616 and the square at 335, an ink share of at least 0.54 where black ink on even
+film reads 0.17, ``glare``), ``blur``, how much wider the spot reads there than on a sheet lying flat (a
+sheet lifting off the mat by less than the eye can see), and ``noise``, what one reading wanders by
+(repeat readings of one point on one load differed by 2 levels, median, and 7 at the 95th percentile:
+a spread of about 2.5 levels).
+The sensor reads clip(gain x reflectance + offset)."""
 
 import math
+import random
 from collections.abc import Callable
 
 from mtgproxy.cameo import proof, sensing, session
@@ -86,8 +93,11 @@ class Laminate:
         at: tuple[float, float] = AT,
         border: bool = False,
         blur: Field = even,
+        offset: Field | None = None,
+        noise: float = 0.0,
     ):
         self.f, self.gain, self.at, self.border, self.blur = f, gain, at, border, blur
+        self.offset, self.noise = offset, noise
         faint = faint or {}
         self.boxes = [(box, faint.get(name, INK / PAPER)) for name, box in marks(f)]
         self.boxes += [(box, shade) for box, shade in art]
@@ -105,10 +115,17 @@ class Laminate:
         on_paper = _cover((0, 0, self.f.page_w, self.f.page_h), x, y, spot)
         light = on_paper + (1 - on_paper) * (1.2 if self.border else BAND / PAPER)
         light -= sum((1 - shade) * _cover(box, x, y, spot) for box, shade in self.boxes)
-        return min(CLIP, round(PAPER * self.gain(x, y) * light))
+        level = PAPER * self.gain(x, y) * light + (0.0 if self.offset is None else self.offset(x, y))
+        if self.noise:  # the same point reads the same every time, as a replayed log would
+            level += random.Random(hash((round(x, 3), round(y, 3)))).gauss(0.0, self.noise)
+        return max(0, min(CLIP, round(level)))
 
     def level(self, mx: float, my: float) -> int:
         return self.page_level(mx - self.at[0], my - self.at[1])
+
+    def at_mat(self):
+        """What a survey reads at (y, x) mat mm: ``level``, its arguments as ``survey.Read`` takes them."""
+        return lambda y, x: self.level(x, y)
 
     def fit(self, shift=(0.0, 0.0), across=1.0, down=1.0) -> session.Fit:
         """The fit that puts the page where it lies, ``shift`` (x, y) mm off, its marks ``across`` and
@@ -188,12 +205,69 @@ def lifted(f: session.Frame, factor: float) -> Field:
     return blur
 
 
-def conditions(f: session.Frame) -> dict[str, dict[str, Field]]:
-    """What moves on a laminated sheet, alone and together, as ``Laminate``'s ``gain`` and ``blur``
-    for frame ``f``: the patches of 2026-12-14 (x0.4 to x1.5 a corner, clipped at the ADC's top), a
-    slope across every mark (30-50 % over 10 mm), a spot blurred by half again (a sheet lifting by less
-    than the eye can see), and the quiet point read before the survey on a brighter or dimmer patch
-    than its mark (the six fits of 2026-11-24 to 12-02 that came out 0.26-0.45 mm narrow)."""
+def glare(f: session.Frame, level: float, radius: float = 8.0, base: Field = even) -> Field:
+    """Light ``level`` added round every mark, within ``radius`` mm of its middle or corner and fading
+    over a millimetre past it: the film throwing the sensor's light back to it there."""
+    centres = mark_centres(f)
+
+    def offset(x: float, y: float) -> float:
+        d = min(math.dist(c, (x, y)) for c in centres)
+        return level * base(x, y) * _phi((radius - d) / 1.0)
+
+    return offset
+
+
+def ramp(f: session.Frame, level: float, degrees: float, width: float = 2.0) -> Field:
+    """Light that rises from nothing to ``level`` across ``width`` mm towards ``degrees`` (0: right, 90:
+    down), centred on every mark's middle or corner: glare on one side of each mark only."""
+    ux, uy = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    centres = mark_centres(f)
+
+    def offset(x: float, y: float) -> float:
+        cx, cy = min(centres, key=lambda c: math.dist(c, (x, y)))
+        return level * _phi(((x - cx) * ux + (y - cy) * uy) / (width / 4))
+
+    return offset
+
+
+def bump(
+    f: session.Frame, peak: float, away: float, degrees: float, sigma: float = 1.2, base: Field = even
+) -> Field:
+    """``base`` times a bright (``peak`` over 1) or dim (under 1) bump ``sigma`` mm wide, ``away`` mm from
+    every mark's middle or corner towards ``degrees``: brightness that isn't a line nor a slope."""
+    ux, uy = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    spots = [(cx + away * ux, cy + away * uy) for cx, cy in mark_centres(f)]
+
+    def gain(x: float, y: float) -> float:
+        d = min(math.dist(p, (x, y)) for p in spots)
+        return base(x, y) * (1 + (peak - 1) * math.exp(-0.5 * (d / sigma) ** 2))
+
+    return gain
+
+
+def step(f: session.Frame, ratio: float, away: float, degrees: float, base: Field = even) -> Field:
+    """``base`` times ``ratio`` past a line ``away`` mm from every mark's middle or corner, square to
+    ``degrees``, with a 0.3 mm soft edge: a crease or a fold in the film's sheen beside a mark."""
+    ux, uy = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    centres = mark_centres(f)
+
+    def gain(x: float, y: float) -> float:
+        cx, cy = min(centres, key=lambda c: math.dist(c, (x, y)))
+        past = _phi(((x - cx) * ux + (y - cy) * uy - away) / 0.3)
+        return base(x, y) * (1 + (ratio - 1) * past)
+
+    return gain
+
+
+def conditions(f: session.Frame) -> dict[str, dict]:
+    """What moves on a laminated sheet, alone and together, as ``Laminate``'s keywords for frame ``f``:
+    the patches of 2026-12-14 (x0.4 to x1.5 a corner, clipped at the ADC's top), a slope across every
+    mark (30-50 % over 10 mm), a spot blurred by half again (a sheet lifting by less than the eye can
+    see), the quiet point read before the survey on a brighter or dimmer patch than its mark (the six
+    fits of 2026-11-24 to 12-02 that came out 0.26-0.45 mm narrow), glare added over every mark or on
+    one side of it (Kelsien's paper clipped at 616 round a square at 335), a bump or a step in
+    brightness a millimetre or two from a mark, the noise of a reading, and faint marks (0.62 of the
+    light: 0.7 of their paper at their darkest, the faintest of 2026-12-13 and 12-14)."""
     q = quiet_points(f)
     return {
         "even": {},
@@ -215,4 +289,34 @@ def conditions(f: session.Frame) -> dict[str, dict[str, Field]]:
             "blur": lifted(f, 1.5),
         },
         "quiet dim, x1.5 clipped, slope": {"gain": slope(f, 0.05, 60, spot(q, 0.6, 1.5))},
+        "glare: paper clipped, square at 335": {"gain": lambda x, y: 0.6, "offset": glare(f, 275)},
+        "glare on one side of each mark": {"gain": lambda x, y: 0.8, "offset": ramp(f, 180, 20)},
+        "glare from below, lifted": {"offset": ramp(f, 150, 100), "blur": lifted(f, 1.5)},
+        "bright bump beside each mark": {"gain": bump(f, 1.4, 2.5, 0)},
+        "dim bump beside each mark": {"gain": bump(f, 0.65, 2.0, 135)},
+        "step in brightness beside each mark": {"gain": step(f, 0.7, 1.8, 0)},
+        "step across the marks, glare": {"gain": step(f, 1.35, 0.0, 45), "offset": glare(f, 60)},
+        "noise": {"noise": 2.5},
+        "faint marks": {"faint": {"top-right": 0.62, "bottom-left": 0.62}},
+        "faint marks, dim, noise": {
+            "faint": {"top-right": 0.62, "bottom-left": 0.62},
+            "gain": corners(0.6, 0.5, 0.6, 0.1),
+            "noise": 2.5,
+        },
+        "glare, bump, slope, lifted, noise": {
+            "gain": slope(f, 0.03, 300, bump(f, 1.3, 2.0, 210, base=lambda x, y: 0.7)),
+            "offset": glare(f, 200),
+            "blur": lifted(f, 1.5),
+            "noise": 2.5,
+        },
     }
+
+
+# Where glare or a bright patch puts the paper on one side of a mark past the ADC's top (616), that
+# paper reads too dim: halfway between it and the ink lies too near the ink, and the edge on that side
+# measures up to 0.13 mm towards it; read without the clipping, the same sheets fit within 0.06 mm. Glare
+# that rises across a mark within a millimetre or two, by a third of its depth or more, isn't the line
+# between the paper either side that each edge's halfway follows, and moves a mark up to 0.12 mm. On
+# these conditions a right fit lies within 0.15 mm of the marks, and 0.1 on every other.
+CLIPS = {"step across the marks, glare", "bright bump beside each mark", "quiet dim, x1.5 clipped, slope"}
+WITHIN_015 = CLIPS | {"glare from below, lifted"}

@@ -2,9 +2,11 @@
 3x3 sheet lies turned, stretched and off on the mat: TB63 reads the ink under a small spot, TB123
 finds, misses or misreads the marks as told, and every cut is checked where it lands on the page."""
 
+import json
 import math
 import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -215,6 +217,46 @@ def test_a_fit_whose_edges_arent_square_is_refused():
     assert "further apart down" in survey.judge(session.Fit((3.5, 9.0), (0.0, 0.0), (1.0, 0.0), (0.0, 1.03)))
 
 
+def test_every_logged_a2_fit_passes_the_debug_sensors_limits():
+    # survey.A2_LIMITS: the 182 fits of output/cut (2026-11-11 to 12-14), 134 of which cut, came out
+    # 0.02° to 0.36° off square and -0.22 % to +0.29 % as far apart as printed
+    fits = json.loads((Path(__file__).parent / "fixtures" / "a2_fits.json").read_text())
+    assert len(fits) == 182 and sum(r["cut"] for r in fits) == 134
+    for r in fits:
+        fit = session.Fit((0.0, 0.0), (0.0, 0.0), tuple(r["across"]), tuple(r["down"]))
+        assert survey.judge(fit, limits=survey.A2_LIMITS) is None, r["run"]
+
+
+def sheared(across: float = 1.0, down: float = 1.0, degrees: float = 0.21) -> session.Fit:
+    """A fit ``degrees`` off square (the machine's own shear, 0.21° on the logged fits), its marks
+    ``across`` and ``down`` times as far apart as printed."""
+    a = math.radians(degrees)
+    return session.Fit((0.0, 0.0), (0.0, 0.0), (across, 0.0), (math.sin(a) * down, math.cos(a) * down))
+
+
+@pytest.mark.parametrize(
+    ("what", "fit"),
+    [
+        # the paper's right edge taken for the top-right L's upright: 3.5 mm out on the 3x3 and 5 on the
+        # deck box, 2.5 and 4 with the print a millimetre nearer the edge
+        ("3x3, upright on the edge", sheared(across=(203 + 3.5) / 203)),
+        ("3x3, the print 1 mm nearer", sheared(across=(203 + 2.5) / 203)),
+        ("deck box, the print 1 mm nearer", sheared(across=(287 + 4.0) / 287)),
+        # the bottom edge for the bottom-left L's level leg: 9 mm on the 3x3, 4 on the deck box 1 mm nearer
+        ("3x3, level leg on the bottom edge", sheared(down=(279 + 9) / 279)),
+        ("deck box, level leg on the bottom edge", sheared(down=(200 + 4.0) / 200)),
+        # the top edge for the top-right L's level leg (Kelsien 14:42: 0.80°), and the left edge for the
+        # bottom-left L's upright, 2.5 mm out on the 3x3 with the print 1 mm nearer: 0.51°
+        ("deck box, level leg on the top edge", sheared(degrees=0.21 + math.degrees(4.0 / 287))),
+        ("3x3, upright on the left edge", sheared(degrees=0.21 - math.degrees(2.5 / 279))),
+        ("3x3, upright on the left edge, the other way", sheared(degrees=0.21 + math.degrees(2.5 / 279))),
+    ],
+)
+def test_the_debug_sensors_limits_refuse_a_leg_on_the_papers_edge(what, fit):
+    # survey.TB63_LIMITS (0.4° either way, 1.5 %), which a2 used until 2026-12-14, passed three of these
+    assert survey.judge(fit, limits=survey.A2_LIMITS) is not None, what
+
+
 def test_an_edge_is_pinned_between_two_readings_by_their_levels():
     ramp = lambda t: round(PAPER + (INK - PAPER) * min(1, max(0, (t - 1.7) / 0.6)))  # noqa: E731
     got = survey.edge(ramp, 3.0, INK, 1.25, PAPER, (INK + PAPER) / 2, 2)  # a leg's reach, 1.75 mm
@@ -337,10 +379,12 @@ def test_the_sensor_registers_a_straight_sheet_without_a_scan_and_cuts_on_the_li
     assert b"TB123" not in mat.sent and b"TB122" not in mat.sent
     (fit,) = [f for e, f in events if e == "sensor_fit"]
     assert (fit["width"], fit["height"]) == (pytest.approx(203, abs=0.1), pytest.approx(279, abs=0.1))
-    assert fit["turn"] == pytest.approx(0.0, abs=0.03) and fit["readings"] < 140
+    assert fit["turn"] == pytest.approx(0.0, abs=0.03) and fit["readings"] < 100
+    (checked,) = [f for e, f in events if e == "sensor_check"]
+    assert checked["failed"] == [] and 50 <= checked["checked"] <= 70
     assert any(
         m.startswith("Marks found and checked; the sheet lies square")
-        and m.endswith("every mark reads where the sensor put it (17 readings)")
+        and m.endswith(f"every mark measures again where the fit puts it ({checked['checked']} readings)")
         for m in said(events)
     )
     landed(mat, 0.15)
@@ -390,22 +434,44 @@ def test_a_faint_top_right_l_is_found_checked_and_cut_on_the_line():
     events = cut_by_sensor(mat)
     (fit,) = [f for e, f in events if e == "sensor_fit"]
     assert (fit["width"], fit["height"]) == (pytest.approx(203, abs=0.1), pytest.approx(279, abs=0.1))
-    faint = [m for e, f in events if e == "note" for m in [f.get("msg", "")] if "reads faint" in m]
-    assert faint and all(m.startswith("check: top-right") for m in faint)
     landed(mat, 0.15)
 
 
-def test_a_faint_line_is_measured_from_its_own_darkest_reading_on_a2_only():
+# --- the debug sensor's measures, one row at a time ------------------------------------------------
+
+
+def row(marks, paper, slope=0.0, band=None, sigma=0.45, ink=0.17, glare=0.0, reach=None):
+    """a2 readings along a row through ``marks`` ((from, to) mm, printed 0.075 mm wider each side) seen
+    through a Gaussian spot: ``paper`` at 0 rising ``slope`` (a share) per mm, ink ``ink`` of it, the
+    pouch's band (0.24 of it) from ``band`` mm leftwards, ``glare`` added to ink and paper alike (a
+    number, or a function of the place), clipped at the ADC's top (616); no reading left of ``reach``."""
+
+    def phi(v):
+        return 0.5 * (1 + math.erf(v / math.sqrt(2)))
+
+    def read(t: float) -> int | None:
+        if reach is not None and t < reach:
+            return None
+        light = 1 - (1 - ink) * sum(
+            phi((b + 0.075 - t) / sigma) - phi((a - 0.075 - t) / sigma) for a, b in marks
+        )
+        if band is not None:
+            light -= 0.76 * phi((band - t) / sigma)
+        add = glare(t) if callable(glare) else glare
+        return min(616, round(paper * (1 + slope * t) * light + add))
+
+    return read
+
+
+def test_a_faint_line_is_measured_from_its_own_darkest_reading():
     # a 1 mm leg reading 280 at its middle beside paper at 430: never halfway to full ink (265)
     def read(t):
         cover = max(0.0, min(1.0, (0.8 - abs(t)) / 0.6))
         return round(430 - cover * 150)
 
-    got = survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, survey.A2_MODE)
-    assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
+    got = survey.own_line(read, 0.1)
+    assert got is not None and got.centre == pytest.approx(0.0, abs=0.02)
     assert survey.LEG_WIDTH[0] <= got.width <= survey.LEG_WIDTH[1]
-    no_own = replace(survey.A2_MODE, own=False)
-    assert survey.line(read, 0.1, read(0.1), 430, survey.LEG_EDGE, 3, no_own) is None
 
 
 def leg(paper: int, darkest: int):
@@ -419,29 +485,15 @@ def leg(paper: int, darkest: int):
     return read
 
 
-def search(read, guess: float, quiet: int, mode=survey.A2_MODE):
-    return survey.search(read, guess, 5.2, quiet, survey.LEG_WIDTH, survey.LEG_EDGE, mode.leg_halvings, mode)
+def own_search(read, guess: float, reach: float = 5.2):
+    return survey.own_search(read, guess, reach, survey.LEG_WIDTH, survey.LEG_EDGE, survey.A2_MODE)
 
 
-@pytest.mark.parametrize(("paper", "darkest", "quiet"), [(560, 307, 527), (567, 318, 567), (590, 346, 617)])
-def test_a_faint_leg_just_past_the_quiet_points_halfway_is_found_at_its_own(paper, darkest, quiet):
-    # Kelsien's top-right legs on 2026-12-14: darkest 307-346 beside paper at 530-616, the quiet
-    # point inside the L 527-617, so halfway from A2_INK to it (313-359) lay just above the darkest
-    # reading. The leg measured 0.08-0.49 mm wide there and was passed over, and once the search ran on
-    # and took the paper's edge for it.
-    read = leg(paper, darkest)
-    assert search(read, 0.47, quiet, replace(survey.A2_MODE, own=False)) is None
-    got = search(read, 0.47, quiet)
-    assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
-    assert 1.0 <= got.width <= 1.6
-
-
-@pytest.mark.parametrize("quiet", [260, 360, 616])
-def test_a_black_leg_on_paper_much_dimmer_or_brighter_than_the_quiet_point_is_found(quiet):
-    # Kelsien's bottom-left at 14:10: paper 217-259, legs 28-52. Measured against paper read beside
-    # it, the leg comes out where it is whatever the quiet point read before the survey.
-    read = leg(240, 40)
-    got = search(read, 0.4, quiet)
+@pytest.mark.parametrize(("paper", "darkest"), [(560, 307), (567, 318), (590, 346), (240, 40), (232, 162)])
+def test_a_leg_is_found_against_the_paper_beside_it_however_bright_the_sheet_reads(paper, darkest):
+    # Kelsien's faint top-right legs on 2026-12-14 (darkest 307-346 beside paper at 530-616), its
+    # bottom-left at 14:10 (paper 217-259, legs 28-52), and a faint leg on a patch at x0.4 (0.7 of 232)
+    got = own_search(leg(paper, darkest), 0.47)
     assert got is not None and got.centre == pytest.approx(0.0, abs=0.05)
     assert 1.0 <= got.width <= 1.6
 
@@ -451,69 +503,190 @@ def test_a_dark_band_wider_than_a_leg_is_still_passed_over():
     def read(t: float) -> int:
         return 140 if t >= 0 else 580 if t < -1.0 else round(580 - (t + 1.0) * 440)
 
-    assert search(read, 0.3, 580) is None
-
-
-def row(marks, paper, slope=0.0, band=None, sigma=0.45, ink=0.17):
-    """a2 readings along a row through ``marks`` ((from, to) mm, printed 0.075 mm wider each side) seen
-    through a Gaussian spot: ``paper`` at 0 rising ``slope`` (a share) per mm, ink ``ink`` of it, and
-    the pouch's band (0.24 of it) from ``band`` mm leftwards."""
-
-    def phi(v):
-        return 0.5 * (1 + math.erf(v / math.sqrt(2)))
-
-    def read(t: float) -> int:
-        light = 1 - (1 - ink) * sum(
-            phi((b + 0.075 - t) / sigma) - phi((a - 0.075 - t) / sigma) for a, b in marks
-        )
-        if band is not None:
-            light -= 0.76 * phi((band - t) / sigma)
-        return min(616, round(paper * (1 + slope * t) * light))
-
-    return read
-
-
-@pytest.mark.parametrize(("paper", "slope"), [(410, 0.0), (232, 0.0), (870, 0.0), (420, 0.05), (420, -0.05)])
-def test_the_square_is_measured_against_the_paper_round_it_on_a2(paper, slope):
-    # bun-ball 13:23 on 2026-11-29: paper round the square 404-433, the quiet point above it 578.
-    # Halfway from 100 to that point (339) lay at 0.8 of the square's own contrast: the far edge went
-    # 0.4 mm out, no reading past the near edge came out paper, and the size placed it, 0.4 mm off.
-    read = row([(0.0, 5.0)], paper, slope)
-    got = survey.own_square_side(read, 2.3, read(2.3), survey.A2_MODE)
-    assert got == pytest.approx(2.5, abs=0.03)
-    if (paper, slope) == (410, 0.0):
-        old = survey.square_side(read, 2.3, read(2.3), 578, replace(survey.A2_MODE, own=False))
-        assert old - 2.5 > 0.3
-
-
-def test_a_band_against_the_squares_near_edge_leaves_it_to_the_size_on_a2():
-    read = row([(0.0, 5.0)], 560, band=-0.6)  # the pouch's band half a millimetre from the square
-    got = survey.own_square_side(read, 2.5, read(2.5), survey.A2_MODE)
-    assert got == pytest.approx(2.5, abs=0.1)
-
-
-def test_ink_that_runs_on_past_the_far_edge_is_no_square_on_a2():
-    read = row([(-20.0, 20.0)], 560)  # a pouch's band, or a card
-    assert survey.own_square_side(read, 2.5, read(2.5), survey.A2_MODE) is None
+    assert own_search(read, 0.3) is None
 
 
 def test_a_search_that_starts_on_a_legs_flank_measures_it_from_its_darkest():
     # kotis-rest 10:54 on 2026-11-15, replayed: the search's first reading to stand out lay 0.75 mm
     # from the leg's centre, its paper either side read 1.25 mm out landed on the leg itself, and the
     # leg measured infinitely wide and was passed over. It is measured from the darkest reading round it.
-    read = row([(6.0, 7.1)], 580)
-    got = survey.search(read, 4.807, 5.2, None, survey.LEG_WIDTH, survey.LEG_EDGE, 3, survey.A2_MODE)
+    got = own_search(row([(6.0, 7.1)], 580), 4.807)
     assert got is not None and got.centre == pytest.approx(6.55, abs=0.03)
 
 
-@pytest.mark.parametrize("quiet", [616, 232, None])
-def test_a_leg_on_a_dim_patch_is_found_whatever_the_quiet_point_read(quiet):
+def test_a_leg_on_a_dim_patch_is_found():
     # Until 2026-12-14 the search gave up after eight readings with none above halfway from 100 to the
     # quiet point (358 for a quiet point at 616): blank paper at 232 beside a leg on a patch at x0.4 read
     # like ink there, and the leg was given up on.
-    read = row([(1.4, 2.4)], 232)
-    got = survey.search(read, 0.0, 5.2, quiet, survey.LEG_WIDTH, survey.LEG_EDGE, 3, survey.A2_MODE)
+    got = own_search(row([(1.4, 2.4)], 232), 0.0)
     assert got is not None and got.centre == pytest.approx(1.9, abs=0.03)
+
+
+@pytest.mark.parametrize("glare", [0, 200, 275])
+def test_glare_added_to_ink_and_paper_moves_neither_a_leg_nor_the_square(glare):
+    # Kelsien 14:27: paper clipped at 614-616, the square at 335. A rule that took ink as a share of its
+    # paper (under half of it) read that square as paper; halfway between the two read on the same load
+    # is where its edges lie, whatever is added to both.
+    line = survey.own_line(row([(0.0, 1.0)], 350, glare=glare), 0.2)
+    assert line is not None and line.centre == pytest.approx(0.5, abs=0.02)
+    square = row([(0.0, 5.0)], 350, glare=glare)
+    assert survey.own_square_side(square, 2.3, square(2.3)) == pytest.approx(2.5, abs=0.02)
+
+
+@pytest.mark.parametrize(("depth", "found"), [(45, True), (35, False)])
+def test_a_line_stands_out_by_a2_contrast_levels_however_bright_the_paper(depth, found):
+    # sensing.A2_CONTRAST (40): a line whose darkest reading stands that far under the paper beside it is
+    # measured, on any paper level, and nothing shallower: the noise of one reading is a few levels
+    for paper in (240, 600):
+
+        def read(t: float, paper=paper) -> int:
+            return round(paper - depth * max(0.0, min(1.0, (0.7 - abs(t)) / 0.5)))
+
+        got = survey.own_line(read, 0.0)
+        assert (got is not None) is found, paper
+        if found:
+            assert got.centre == pytest.approx(0.0, abs=0.02)
+
+
+def test_a_line_whose_paper_rises_across_it_by_its_depth_is_not_measured():
+    # survey.BALANCE: a faint leg (0.7 of its paper at its darkest) under glare rising 250 levels across
+    # it within two millimetres stands twice as deep on one side as on the other, and isn't measured.
+    # Glare rising a quarter of its depth there still moves it 0.07 mm: a limit, not a misfind.
+    def ramp(rise: float):
+        return lambda t: rise * 0.5 * (1 + math.erf((t - 0.3) / 0.5))
+
+    assert survey.own_line(row([(0.0, 1.0)], 400, ink=0.55, glare=ramp(250)), 0.5) is None
+    got = survey.own_line(row([(0.0, 1.0)], 400, ink=0.55, glare=ramp(30)), 0.5)
+    assert got is not None and got.centre == pytest.approx(0.5, abs=0.08)
+
+
+def test_a_square_with_the_pouchs_band_past_one_edge_isnt_measured_from_that_side():
+    # The band half a millimetre from the square stands only a little over its ink: that side's paper
+    # is no paper, and the square isn't measured from it (it put the square 0.24 mm off)
+    read = row([(0.0, 5.0)], 560, band=-0.6)
+    assert survey.own_square(read, 2.5) is None
+    assert survey.own_square(row([(0.0, 5.0)], 560, band=-2.0), 2.5) == pytest.approx(2.5, abs=0.02)
+
+
+def test_a_leg_measured_from_a_reading_off_its_middle_is_measured_again_about_its_middle():
+    # survey.RECENTRE: the paper read 1.25 mm either side of a reading 0.25 mm off the leg's middle lies
+    # in its blur on one side (0.045 mm off, measured once); measured again about the middle that
+    # gives, the leg comes out where it is
+    for start in (0.25, 0.75):
+        got = survey.own_line(row([(0.0, 1.0)], 580, sigma=0.6), start)
+        assert got is not None and got.centre == pytest.approx(0.5, abs=0.012)
+
+
+def test_an_edge_at_zero_is_an_edge():
+    # until 2026-12-14 a crossing at 0.0 mm counted as none (``crossing(...) or e_lo``)
+    r = survey.Row(lambda t: {0.25: 100, 0.0: 300, -0.25: 500}[t])
+    assert survey.crossing(r, 0.25, -0.25, lambda _u: 300, survey.GAP) == 0.0
+
+
+@pytest.mark.parametrize(("paper", "slope"), [(410, 0.0), (232, 0.0), (870, 0.0), (420, 0.05), (420, -0.05)])
+def test_the_square_is_measured_against_the_paper_round_it(paper, slope):
+    # bun-ball 13:23 on 2026-11-29: paper round the square 404-433, the quiet point above it 578.
+    # Halfway from 100 to that point (339) lay at 0.8 of the square's own contrast: the far edge went
+    # 0.4 mm out, no reading past the near edge came out paper, and the size placed it, 0.4 mm off.
+    read = row([(0.0, 5.0)], paper, slope)
+    assert survey.own_square_side(read, 2.3, read(2.3)) == pytest.approx(2.5, abs=0.03)
+
+
+@pytest.mark.parametrize("start", [3.0, 3.1, 3.2, 3.25, -0.6, 4.4])
+@pytest.mark.parametrize("sigma", [0.45, 0.56, 0.68])
+def test_a_first_look_in_the_squares_blur_still_finds_its_middle(start, sigma):
+    # Reviewer A's wrong cut on 2026-12-14: the first reading 0.45-0.75 mm past the square's right edge,
+    # in its blur, the paper rising 40 % over 10 mm that way and the spot up to x1.5: the first edge
+    # came out 1-2 mm out, the paper read past the other edge lay on the square, and the size placed that
+    # edge: the fit 0.95 mm off, passed. Measured again about each middle it gives, it is where it is.
+    read = row([(0.0, 5.0)], 406, 0.04, sigma=sigma)
+    assert survey.own_square_side(read, start, read(start)) == pytest.approx(2.5, abs=0.06)
+
+
+def test_a_band_against_the_squares_near_edge_is_no_square():
+    # The pouch's band half a millimetre from the square: no paper past that edge to measure it by, and
+    # the square isn't placed from its size, which put a fit 0.95 mm off. Every sheet now has 3.5 mm or
+    # more of paper beside its square.
+    read = row([(0.0, 5.0)], 560, band=-0.6)
+    assert survey.own_square_side(read, 2.5, read(2.5)) is None
+
+
+@pytest.mark.parametrize(
+    "marks", [[(-20.0, 20.0)], [(0.0, 3.5)], [(0.0, 6.5)]], ids=["runs on", "3.5 mm", "6.5 mm"]
+)
+def test_ink_that_isnt_the_squares_width_is_no_square(marks):
+    # a pouch's band or a card runs on; survey.SQUARE_WIDTH: 4.4-5.9 mm at halfway, 5.15 printed
+    read = row(marks, 560)
+    assert survey.own_square_side(read, 1.5, read(1.5)) is None
+
+
+def test_the_square_is_found_from_a_first_look_off_it_and_measured_through_its_middle_row():
+    # The placement puts the survey's first look; three millimetres off, it lands on paper, and the
+    # survey looks round it (survey.SQUARE_HUNT). A look on the square's top or bottom edge row measures
+    # its width where it reads paler, so the width is measured again through the middle row it finds.
+    from a2_sheet import BOX, Laminate
+
+    sheet = Laminate(BOX)
+    ax, ay = sheet.at
+    for off in ((3.1, 0.0), (0.0, 3.2), (-2.9, 1.5), (0.0, 2.2)):
+        events, log = record()
+
+        def where(px: float, py: float, off=off) -> tuple[float, float]:
+            return py + ay + off[1], px + ax + off[0]
+
+        fit = survey.survey(BOX, lambda y, x: sheet.level(x, y), where, log, mode=survey.A2_MODE)
+        assert math.dist(fit.at(BOX.inset, BOX.top), (BOX.inset + ax, BOX.top + ay)) < 0.05, off
+        rows = {f["y"] for e, f in events if e == "survey" and f["what"] == "the square across"}
+        assert any(abs(y - (BOX.top + 2.5 + ay)) <= survey.SQUARE_ROW for y in rows), off
+        if off == (0.0, 2.2):  # a first look 2.2 mm down measures the width again through the middle
+            assert len({round(y, 1) for y in rows}) >= 2
+
+
+def test_a_missing_l_stops_in_a_few_seconds_naming_it():
+    # Until 2026-12-14 a missing L cost about 100 readings (19 s) on a2: its other leg was looked for 7
+    # mm either side, which reached the paper's edge. Now 2 mm, where the stretch the fit takes allows.
+    from a2_sheet import BOX, SHEET_3X3, Laminate
+
+    for f in (BOX, SHEET_3X3):
+        for gone, most in (("top-right", 25), ("bottom-left", 45)):
+            sheet = Laminate(f, faint={gone: 1.0}, border=True)
+            ax, ay = sheet.at
+            events, log = record()
+            with pytest.raises(session.CutError, match=f"Couldn't find the {gone} mark"):
+                survey.survey(
+                    f,
+                    sheet.at_mat(),
+                    lambda px, py, a=(ax, ay): (py + a[1], px + a[0]),
+                    log,
+                    mode=survey.A2_MODE,
+                )
+            assert sum(e == "survey" and fl["mark"] == gone for e, fl in events) <= most
+
+
+def test_a_mark_that_takes_more_than_its_budget_stops_naming_it(monkeypatch):
+    from a2_sheet import BOX, Laminate
+
+    monkeypatch.setitem(survey.A2_BUDGET, "bottom-left", 12)
+    sheet = Laminate(BOX)
+    ax, ay = sheet.at
+    _, log = record()
+    with pytest.raises(session.CutError, match="Couldn't find the bottom-left mark") as e:
+        survey.survey(
+            BOX, lambda y, x: sheet.level(x, y), lambda px, py: (py + ay, px + ax), log, mode=survey.A2_MODE
+        )
+    assert "read 12 times near" in e.value.detail and "budget" in e.value.detail
+
+
+def test_the_debug_sensors_survey_takes_no_paper_read_before_it():
+    with pytest.raises(ValueError, match="no paper"):
+        survey.survey(
+            FRAME,
+            lambda y, x: 500,
+            lambda x, y: (y, x),
+            session.SessionLog(None),
+            lambda m: 500,
+            mode=survey.A2_MODE,
+        )
 
 
 def test_the_sensor_mode_without_the_debug_sensor_says_so_before_reading_anything():
