@@ -526,8 +526,14 @@ stopped with `q`, no mat, the Cameo off or out of reach) says why and watches th
 the sheet right, unload and load it, and five seconds after the mat is back in the same job starts
 again by itself, a proof on the next target. Enter or Ctrl-C brings up "try again now", "diagnose"
 or "done" instead, with what to try for a sheet that won't register: diagnose reads across every
-mark without a scan (about 4 minutes), says which one reads wrong and cuts nothing, then the mat is
-watched for the sheet again. A Cameo that went off gets no diagnose. When the Cameo went off or out of range, the waiting line says what it waits for
+mark without a scan (about a minute on the fast reading, 4 on the slow one), says where each sits and
+how it reads and cuts nothing, then the mat is watched for the sheet again. A Cameo that went off gets
+no diagnose. After the sensor's own registration stopped (the default), the menu also offers
+"register with the Cameo's own scan instead", which runs the same job with `--register scan`; where
+the Cameo's fast sensor reading isn't there at all (another firmware, or the reading not answering),
+the menu comes at once with the scan first, since a reload would stop the same way. The scan is only
+ever chosen there: on 2026-11-11 a scan the firmware retried passed every check and miscut a sheet.
+When the Cameo went off or out of range, the waiting line says what it waits for
 ("Waiting for the Cameo: switch it on…", then "Load the sheet…") and the cut finds the Cameo again
 by itself. A Cameo switched off comes back with the mat out and its carriage rehomed, so the sheet is
 always registered again; one that stayed on with the mat in is asked to be switched off and on.
@@ -684,8 +690,10 @@ ink when it stands out so from the paper 6 mm right of it; the hunt reads the pa
 takes, and the portrait check the paper beside the square where a portrait sheet has it. Placed right,
 the placement and the flatness readings take 5.5 s (13 readings) against 41 s on TB63; a sheet 3 mm off
 is hunted and found in about 8 s (up to 44 readings).
-Everything after the scan is still TB63. On another firmware than V1.04, or when `a2` doesn't answer
-with a number, the whole thing runs on TB63 as before, and the terminal says so.
+Everything after the scan is still TB63. Where `a2` can't be used (another firmware than V1.04, or no
+number in answer), a cut registering with the sensor, the default, stops before reading the sheet,
+says so, and offers the Cameo's own scan from the stop's menu; a cut with `--register scan` reads
+everything before the scan on TB63, and the terminal says the mark checks take minutes longer.
 
 After the scan every L leg also has blank paper read 2.5 mm either side of it (2.0 mm on the 3x3):
 one ink reading on a leg proved nothing where the pouch's border and the mat read as dark as ink,
@@ -694,35 +702,56 @@ too far out and a sheet miscut with every check green. A scan over 16 s is logge
 (`slow_scan`); the leg check decides, there is no stop for the duration alone.
 
 Every cut registers with the debug sensor (`--register sensor`, the default since 2026-11-11);
-`--register scan` keeps the Cameo's own scan as the fallback, and `--no-check` uses it too. After the
-placement and flatness readings it finds every mark (`survey.py` in a2 mode, 60-90 readings), fits the
-page to them, refuses a fit that isn't square or whose marks are not as far apart as printed, and
-measures every mark again where the fit puts it (`driver.check_a2`, about 60 readings): the square
-across and down through its middle, and each leg across its centre line, with the survey's own method
-but starting from the fit instead of where the survey started. A mark that measures more than 0.35 mm
-from the fit refuses it, and so does a line running on past a leg's free end as deep as the leg (the
-paper's edge, the pouch's sealed border). Three marks give the fit six numbers and it has six, so it
-passes through whatever the survey measured: one mark misfound by a millimetre shows in the fit only
-as 0.35-0.5 % of stretch or 0.2-0.29° of shear, which printers and pouches do too. Until 2026-12-14
-this second look tested brightness at fixed points against the paper round each mark, and passed a
-frame a millimetre off on a patchy sheet and any single mark misfound by a millimetre
-(`docs/lessons.md`). In the simulator (`tests/test_cameo_check_a2.py`), on both sheets and under every
-condition of `tests/a2_sheet.py` (patches x0.4 to x1.5, slopes, glare, a bump or a step in brightness
-beside each mark, the spot blurred by half again, noise, faint marks), it passes a right fit, and
-refuses every whole frame shifted and every single mark misfound by 0.75-2 mm either way on either
-axis, naming that mark, and fits on the pouch's band, the paper's edge, the sealed border and a card's
-print. One limit, tested: an L printed within a millimetre of a sealed pouch's edge (the 3x3's
-top-right L with the print 2.5 mm nearer that edge than the layout says) measures as one line with the
-dark line at the paper's edge, and the fit comes out 0.3-0.4 mm wide and passes. No TB123 runs; the
-cut goes through the fit in the mat's own frame, with the cut offset added. A sheet takes 130-190 a2
-readings, 25-35 s, from the placement to ready to cut in the simulator (95-105 before 2026-12-14). It
-stops, with nothing cut, on firmware other than V1.04 and where a mark can't be found. The test
-sheet's gauges cut true with it on 2026-11-11, with the sensor 19.2 mm right of the blade
-(`reading.SENSOR_RIGHT`) and the cut offset measured against the scan; the bottom row came out a
-fraction of a millimetre low (the fit reads the marks 279.46 mm apart, the print measures 279.13).
+`--register scan` uses the Cameo's own scan instead, and so does `--no-check`; a stop's menu offers it
+too. After the placement and flatness readings it finds every mark (`survey.py` in a2 mode, 60-100
+readings), fits the page to them, refuses a fit that isn't square or whose marks are not as far apart
+as printed, and measures every mark again at two more places along it, where the fit puts it there
+(`driver.check_a2`, about 120 readings): the square across through rows 1.25 mm above and below its
+middle and down through columns 1.25 mm either side of it, each leg across its centre line 1.75 mm from
+its L's corner and 1.5 mm short of its free end, away from where the survey measured each, with the
+survey's own method but starting from the fit. A place that measures more than 0.35 mm from the fit
+refuses it, and so do two places along one mark more than 0.35 mm apart, an L whose legs measure unlike
+each other in width (the narrower under 0.7 of the wider, where the logged loads came to 0.78 at the
+least), and a line running on past a leg's free end at both 1.5 and 2.5 mm past it, standing out by
+half the leg's depth and 40 levels (the paper's edge, the pouch's sealed border). A place where nothing
+measures (glare rising across a leg by more than its depth) leaves that mark to the other place. The
+cut then goes through the middle of each mark's three measures, the survey's and the check's two, so
+one taken where glare or a streak sits on the mark moves it none. Three marks give the fit six numbers
+and it has six, so it passes through whatever the survey measured: one mark misfound by a millimetre
+shows in the fit only as 0.35-0.5 % of stretch or 0.2-0.29° of shear, which printers and pouches do
+too, and a mark measured again only where the survey measured it measures the same: a speck of print
+the survey took for a leg passed that way, the fit's corners 2.2 mm off (a review's simulator,
+2026-12-14). Until 2026-12-14 this second look tested brightness at fixed points against the paper
+round each mark, and passed a frame a millimetre off on a patchy sheet and any single mark misfound by
+a millimetre (`docs/lessons.md`).
 
-A sheet lifting off the mat is named as soon as the readings show it, before any rescan. Before the
-scan, paper right of or below the square that reads like its ink stops the run. After it, when the
+In the simulator (`tests/test_cameo_check_a2.py`), on both sheets and under every condition of
+`tests/a2_sheet.py` (patches x0.4 to x1.5, slopes, glare, a bump or a step in brightness beside each
+mark, the spot blurred by half again, noise, faint marks), it passes a right fit, and refuses every
+whole frame shifted and every single mark misfound by 0.75-2 mm either way on either axis, naming that
+mark, fits through a speck beside a leg, and fits on the pouch's band, the paper's edge, the sealed
+border and a card's print. In an independent model of the sensor (`tools/sensor_sim`, written by a
+reviewer from the logged profiles: glare of any shape, clipping, a spot with a halo, noise and jitter,
+the machine's own shear), 600 random sheets within what must register fit and pass 568 times (490
+before these checks), within 0.029 mm of the marks (median; 0.062 at the 90th percentile, 0.29 the
+worst), and every single mark misfound and every frame shifted on 40 of them is refused. Where it is
+off, it is glare with a sharp edge running along a faint leg, which leaves a sliver of the leg that
+measures like one: such fits pass up to 0.41 mm off (0.54 before the width rule), and an unprinted
+nozzle streak along a mark's whole edge moves it up to 0.29 mm. The 3x3's top-right L printed within a
+millimetre of a sealed pouch's edge (the print 2.5 mm nearer that edge than the layout says) measures as one line with
+the dark line at the paper's edge, and the fit comes out 0.3-0.4 mm wide and passes. No TB123 runs;
+the cut goes through the fit in the mat's own frame, with the cut offset added. A sheet takes about
+200 a2 readings, 35-45 s, from the placement to ready to cut in the simulators (130-190 and 25-35 s
+while the check measured each mark once). With nothing cut it stops where a mark can't be found or measured, and on firmware
+other than V1.04, where the stop's menu offers the Cameo's own scan. The test sheet's gauges cut true
+with it on 2026-11-11, with the sensor 19.2 mm right of the blade (`reading.SENSOR_RIGHT`) and the cut
+offset measured against the scan; the bottom row came out a fraction of a millimetre low (the fit
+reads the marks 279.46 mm apart, the print measures 279.13).
+
+On the Cameo's own scan, a sheet lifting off the mat is named as soon as the readings show it, before
+any rescan. Before the scan, read on TB63 (the fast reading isn't there), paper right of or below the
+square that reads like its ink stops the run; on a2 one reading can't tell that from a dim patch, and
+nothing read before the survey stops a run but a reading with no number. After the scan, when the
 check fails and three or four of its paper readings beside the square read 70 or more above the
 top margin's paper, the run stops with the same advice for the top-left corner. Meren's sheet
 (2026-10-26) read 213-223 on all four sides against 110, and a Betor box on a worn mat (2026-10-28)
@@ -755,30 +784,45 @@ and nothing read before the survey (`survey.own_line`, `own_search`, `own_square
 edges lies halfway between its own middle reading and the paper read 1.25 mm out on that side, and
 each of the square's edges halfway between its ink 1.25 mm inside it and its paper 1.25 mm past it,
 with paper's and ink's levels each running in a line across the square, so a sheet brighter on one
-side of a mark, or glare over it, doesn't move it. A side whose paper stands under half as far over
-its ink as the other side's is no edge (the pouch's band beside the square, glare rising across a line
-by more than its depth). Each mark is measured again about the middle its last measure gave until that
-settles, so where the first reading landed doesn't move it: a first look in the blur just past the
-square's right edge put the square a millimetre off until 2026-12-14, its near edge taken from its
-size. A search takes a reading for a line where the paper near it on each side stands 40 levels over
-it, and measures it from there. A place that gives no reading is unknown, never paper. Once the square
-and the bottom-left L are found, each L's other leg is looked for 2 mm either side, where the fit's
-stretch allows, not 7 mm, which reached the paper's edge; a mark the sensor reads 60-100 times without
-finding stops the run, naming it. In the simulator (`tests/test_cameo_register_a2.py`) the fit lands
-within 0.1 mm of the marks under every condition, and within 0.15 mm where glare puts the paper on one
-side of a mark past the ADC's top (616) or rises across a mark within a millimetre or two. Print that
-isn't a mark (a card, a pouch's band, glare) shows as the wrong width and is passed over. The page is
+side of a mark, or glare over it, doesn't move it; where the square's ink steps from side to side (a
+glare edge across it), each edge goes on its own side's ink and paper instead. A side whose paper
+stands under half as far over its ink as the other side's is no edge (the pouch's band beside the
+square, glare rising across a line by more than its depth), unless its paper reads at the ADC's top,
+which means at least that deep. Each mark is measured again about the middle its last measure gave
+until that settles, so where the first reading landed doesn't move it: a first look in the blur just
+past the square's right edge put the square a millimetre off until 2026-12-14, its near edge taken
+from its size. Glare over the square that ends short of the paper 6 mm on, which the first look is
+judged against, has the paper just past the square's edge read instead, and the placement before the
+survey does the same; a square that doesn't measure on its expected row is measured 1.25 mm above
+and below it. A search takes a reading for a line where the paper near it on each side stands 40 levels
+over it, and measures it from there. A place that gives no reading is unknown, never paper, and one
+past the sensor's reach is skipped; a sheet laid so far left that the paper left of its square lies
+past it stops before the survey, saying so. Each L is the first line of a leg's width, nearest where
+it is expected, that has the L's other leg beside it, 2 mm either side of where the line puts it: the
+paper's edge on a sealed pouch, about a millimetre wide and within the bottom-left upright's 6 mm search
+on a sheet turned 0.4° or more anticlockwise, has none, and the next line is tried (until 2026-12-14
+the first line ended the search, and such sheets stopped). A line that stands out under half as far as
+its L's other leg, or measures under 0.7 of its width (a speck of print beside a leg, a sliver of a leg
+under glare), is taken only when no other L is found. A mark the sensor reads 90-150 times without
+finding stops the run, naming it, and so does one where a reading gave no number, as the link it is.
+In the simulator (`tests/test_cameo_register_a2.py`) the cut lands within 0.1 mm of the marks under
+every condition, and within 0.15 mm where glare puts the paper on one side of a mark past the ADC's top
+(616) or rises across a mark within a millimetre or two (0.2 with a sharp glare edge across the
+square's middle). Print that isn't a mark (a card, a pouch's band, glare) shows as the wrong width and
+is passed over. The page is
 fitted to the marks as the firmware fits its frame, and refused unless its edges come out square and
-the marks as far apart as printed: on a2 within 0.1° to 0.5° off square and 0.5 %, from the logged
+the marks as far apart as printed: on a2 within -0.1° to 0.5° off square and 0.5 %, from the logged
 fits (every one of the 182 in output/cut came out 0.02-0.36° off square and within 0.29 %); on TB63
 0.4° either way and 1.5 %. On TB63 about 30 readings, 100 s; the job is then cut through that fit, in
 the same machine frame the readings were taken in.
 In tests, sheets turned up to 1.1° cut within 0.15 mm of the line. A mark it can't find stops the
 run with where it looked, nothing cut, and `mtg-proxy cut --diagnose` shows why: before any scan it
-reads across the square and each leg in the loaded mat's frame (about 4 minutes), and says where
-the sheet sits, how it is turned and stretched, which marks never read as full ink or sit on
+reads across the square and each leg in the loaded mat's frame, with the fast reading where the Cameo
+has it (a minute or so; until 2026-12-14 always TB63, about 4 minutes, judged by TB63's levels while
+every cut registered on a2) and with TB63 where it hasn't, and says which it read with, where the
+sheet sits, how it is turned and stretched, on TB63 which marks never read as full ink or sit on
 unusually bright paper, and what the blank paper beside each mark reads, in the words a cut would
-stop or warn with.
+stop or warn with (TB63's lifting stop is the Cameo's own scan's).
 
 After the blade has cut, the marks' ink is read again where nothing more can be lost by it: the
 legs of the nearest L after a proof cut (before anyone is asked) and after a job's scored lines

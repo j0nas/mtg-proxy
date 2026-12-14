@@ -81,9 +81,10 @@ Each cut is the same cut loop proxy sheets go through, for this one sheet: the s
 proof prompt, a stop that waits for the sheet to be reloaded. After the cut the menu comes at once
 (one more pass, the blade settings, done), and the mat isn't watched for a next sheet, which would
 cut this box onto it. A stop before anything was cut watches the mat for the sheet to come back,
-as for proxy sheets; Enter brings up its menu: try again now, a diagnose (with what to try for a
-sheet that won't register), or done. After a diagnose it watches the mat again, and the same
-menu comes back.
+as for proxy sheets; Enter brings up its menu: try again now, registering with the Cameo's own scan
+instead, a diagnose (with what to try for a sheet that won't register), or done. After a diagnose it
+watches the mat again, and the same menu comes back. Where the Cameo's fast sensor reading isn't
+there at all, the menu comes at once, the scan first: a reload would stop the same way.
 
 From a script, `mtg-proxy deckbox cut NAME` does the same. NAME is the deck's id (its newest sheet)
 or a sheet's folder name from the list.
@@ -98,7 +99,7 @@ mtg-proxy deckbox cut tatyova --passes 1            # one more pass, the folds l
 mtg-proxy deckbox cut tatyova --laminate 100 --paper-gsm 220   # another stock: the blade is worked out
 mtg-proxy deckbox cut tatyova --margin 2.5          # a pouch reaching 2.5 mm past the paper
 mtg-proxy deckbox cut tatyova --dry-run             # no machine: the whole job against a stand-in
-mtg-proxy deckbox cut tatyova --diagnose            # a sheet that won't register (about 4 minutes)
+mtg-proxy deckbox cut tatyova --diagnose            # a sheet that won't register (about a minute)
 ```
 
 It refuses what doesn't fit the sheet before anything moves: the box of a sheet whose window isn't
@@ -166,13 +167,17 @@ laminated or foil 3x3 lies.
 
 ### The sensor check
 
-It runs on every cut, about 30 s on the Cameo's fast sensor reading (firmware V1.04): it finds the
+It runs on every cut, about 45 s on the Cameo's fast sensor reading (firmware V1.04): it finds the
 square, measures every mark where it lies against the ink and the paper it reads right beside it,
-fits the page to them, and measures every mark again where the fit puts it. A fit that isn't square,
-whose marks aren't as far apart as printed, or whose marks measure somewhere else the second time,
-stops the run with nothing cut, naming the mark. On the slow reading (another firmware, or
-`--register scan`) the Cameo's own scan registers the sheet instead, and a corner that lifts stops the
-run, naming the corner. The README's Cutting section has the details.
+fits the page to them, measures every mark again at two more places along it where the fit puts it,
+and cuts through the middle of each mark's three measures. A fit that isn't square, whose marks aren't
+as far apart as printed, or whose marks measure somewhere else the second time, stops the run with
+nothing cut, naming the mark. Without the fast reading (another firmware, or the reading not
+answering) the run stops before the sheet is read, and its menu offers the Cameo's own scan instead.
+Registered that way, the marks are checked on the slow reading, and a corner that lifts stops the run,
+naming the corner. The scan once miscut a sheet whose marks then read right (2026-11-11), so it is the
+operator's choice from the menu, never something the cut falls back on by itself. The README's
+Cutting section has the details.
 
 ### The folds
 
@@ -249,11 +254,15 @@ built-in settings for a new blade.
 | Symptom | What to do |
 |---|---|
 | "The sheet lies portrait, as it comes out of the printer" | Turn it a quarter anticlockwise so the square is top-left, reload |
-| "the sheet lifts off the mat at its …" | Only on the Cameo's own scan (another firmware, or `--register scan`): press that corner down, the mat on a table; retack the mat or use its other side if it won't stay |
+| "This Cameo's fast sensor reading isn't available" | Switch the Cameo off and on and try again; still not, choose "register with the Cameo's own scan instead" from the stop's menu, and cut a proof first: a scan once miscut a sheet |
+| "the sheet lifts off the mat at its …" | Only on the Cameo's own scan (chosen from the stop's menu, or `--register scan`): press that corner down, the mat on a table; retack the mat or use its other side if it won't stay |
 | "The Cameo's sensor gave no reading by the …" | The link to the Cameo, not the sheet: switch the Cameo off and on, reload the mat, try again |
-| "Couldn't find the top-left square" or "… mark" | Check that mark printed cleanly and the sheet lies flat there, reload and try again; then diagnose |
-| "a second look didn't find … where the first put it" | The sensor's two measures of that mark disagreed: nothing was cut; reload and try again, then diagnose if it repeats |
-| Stopped after the scans, nothing cut | No scan agreed with the marks: unload, press it flat, try again; then diagnose (in the stop's menu, or `--diagnose`), which reads across every mark without a scan (about 4 minutes) and says which one reads wrong |
+| "Couldn't find the top-left square" or "… mark" | Check that mark printed whole and the sheet lies straight on the mat, reload and try again; then diagnose |
+| "a second look didn't find … where the first put it" | The sensor measured that mark somewhere else along it than the first time: nothing was cut; look for a speck or smudge beside the mark, reload and try again, then diagnose if it repeats |
+| "couldn't measure … cleanly: glare or a streak lies along it" | Reload, which moves the glare; if it repeats at that mark, look for a streak in its print |
+| "a line runs on past the end of …" | The paper's edge or the pouch's border was taken for a leg: lay the sheet straight, the marks clear of the pouch's edge, and reload |
+| "The marks the sensor found lie further apart or closer than printed" | Check the sheet printed at 100 % (actual size); if it did, reload and try again |
+| Stopped after the scans, nothing cut | No scan agreed with the marks: unload, press it flat, try again; then diagnose (in the stop's menu, or `--diagnose`), which reads across every mark without a scan (about a minute on the fast reading, 4 on the slow one) and says where each sits and how it reads |
 | Cuts off the print at one corner | Ink near that corner's mark read as part of it: the sheet needs 4 mm of blank paper round each mark; reprint from a current workbench |
 | Cuts skewed more and more along the job | The sheet crept on the mat: a stickier mat, or tape the edges |
 | Corners still attached | One more pass; then a depth step (`mtg-proxy blade box --depth +1`); force last |

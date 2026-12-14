@@ -30,7 +30,9 @@ of double-faced cards, in a separate PDF, which happens anyway) that set another
 behind every card, interleaved into the main PDF). A label written apart from the code it drives
 drifts from it; a test that ticks each box and checks the build it produces would have caught it.
 And an irreversible step that spends material (a print) should say what it will produce, page
-count included, before it asks.
+count included, before it asks. The other way round, a stop's advice must be something the operator
+can do from where they are: "Rerun with --register scan" reached operators in the wizard and the deck
+box's menus, which can't pass it, and the stop's menu then offered to press the sheet flat (2026-12-14).
 
 **Make artifacts carry their contract, and check it where they meet.** A sheet's run.json now
 records the code that built it and the marks it printed, and `cut-proxies` refuses a sheet whose
@@ -118,12 +120,132 @@ at least that much, and one that gave no number means nothing, never paper or in
 unknowns, so it passes through whatever was measured: one mark misfound by a millimetre bends it by a
 fraction of a percent and passes any test of its shape. The check after it has to measure each input
 again, by another path (from where the fit puts it, not where the survey started), and it has to be
-tested on one input wrong at a time, not only on everything shifted together (2026-12-14).
+tested on one input wrong at a time, not only on everything shifted together (2026-12-14). Another path
+means another place too: measured again where the survey measured it, a speck of print the survey took
+for a leg measures the same however often it is measured, and a fit through it cut 2.2 mm off. Measure
+where the thing checked for would come out differently, and once there are spare measures, fit through
+them, so that no single one decides.
+
+**The first match is a candidate, not the answer.** A search that stops at the first thing of the right
+width took the paper's edge for a leg, and a speck beside a leg for the leg: the first is whatever lies
+nearest the guess. Judge each candidate against what else must hold if it is the thing (an L's other leg
+beside it, as deep and as wide), and go on to the next when it doesn't hold (2026-12-14).
 
 **A simulator built on the code's model can't find the model's mistakes.** The a2 simulator only ever
 multiplied brightness, as the code assumed, and its spot was smoother than the logs' sharpest edges: the
 code passed it, and passed fits a millimetre off. Give the simulator what the code leaves out (light
 added, brightness that isn't a line, clipping, noise) and replay real readings, before trusting either.
+
+## 2026-12-14: two more reviews found a speck cut through, sealed pouches refused, and a stop nobody could follow
+
+Two more reviews of the a2 registration as the entry below left it (e54e8f0 to 02d8eb9), the same day and
+still before any of it ran on the Cameo. One wrote its own model of the sensor from the logged profiles,
+not from `tests/a2_sheet.py` (now `tools/sensor_sim`: glare of any shape, clipping, a spot with a halo,
+noise, head jitter, the machine's own shear), and drove the real placement, survey, fit and check
+through it. The other read the callers, the paths a run can take, the tests and the docs.
+
+- A wrong cut. On a 3x3 turned 0.3°, a speck of print 0.8 mm across at 0.6 of the paper, 2.1-2.2 mm
+  right of the bottom-left upright on the row the survey searched, was taken for the leg: the search
+  took the first line of a leg's width nearest where it looked, the check measured the leg again on
+  that same row and found the speck again, the end test only looked past the leg's free end, and the
+  fit came out 0.47° off square with the machine's shear at 0.02°, inside the 0.5° the limits pass. Its
+  corners cut 2.2 mm off; 6 of 180 such sheets passed.
+- Right fits passed 0.2-0.55 mm off: a glare spot 2 mm across on the square's edge where the survey
+  measured it, a sharp glare edge running 0.25-0.4 mm off the middle of a faint leg, an unprinted
+  nozzle streak in a leg or along the square's edge.
+- Right fits refused. A sealed pouch's dark line along the paper's left edge, about a millimetre wide,
+  lies within the bottom-left upright's 6 mm search when the sheet is turned 0.4° or more anticlockwise
+  (0.8° on the deck box): it was taken for the leg, had no level leg beside it, and the search stopped
+  there, the stop blaming the print or the sheet not lying flat. 14 of the 168 logged 3x3 loads were
+  turned 0.36° or more that way. Glare over the square that ends 1-3.5 mm past it left the paper 6 mm on,
+  which the first look and the placement judged the square against, dimmer than the square's lifted
+  ink; a sharp glare edge across the square's middle clipped one side's paper, so that side's depth came
+  out under half the other's and the square never measured. Of 600 random sheets within what must
+  register, 110 were refused, 88 of them at the bottom-left L.
+- A faint leg's end test refused a dip of 40-60 levels in the paper past it; a 3x3 laid 0.55 mm or more
+  left of the mat's zero said "Couldn't find the top-left square" instead of that it lay too far left;
+  a reading that gave no number ended as "Couldn't find" too.
+- On firmware other than V1.04, or with a2 not answering, the default sensor registration stopped with
+  "Rerun with --register scan", which neither the wizard nor the deck box's cut can pass, after a
+  warning about "the slow one" and before the stop menu's advice to press the sheet flat; the README and
+  the deck box runbook said it fell back on the scan by itself. Seven rules had no test that failed
+  without them: dropping the check's verdict altogether survived every test. Diagnose read TB63 and
+  judged by TB63's levels while every cut registered on a2, and the a2 stops sent operators to it.
+
+First thought: the design itself had failed again. It hadn't: every judgement still came from ink and
+paper read on the same load, at halfway, by levels, and none of the findings broke that. What failed was
+two shortcuts on top of it. The check measured each mark again from another start but at the same
+place, so a feature on that row measured the same twice, and the survey took the first line of the right
+width, without asking whether the rest of the L agreed with it. Under them, readings assumed to be what
+they usually are: the paper 6 mm past the square taken to be on the same light as the square, a clipped
+side's depth taken at face value, the square's ink taken to run in a line from side to side. And the
+messages and docs described a fallback the code had dropped.
+
+The lessons: see "A fit with no spare measurement can't check itself" (another path means another place)
+and "The first match is a candidate, not the answer" above, and the stop's advice under "A wrapper must
+not offer more than the commands it wraps".
+
+What changed (5d431f5, and the tools in 9c91334). The check (`driver.check_a2`) measures each mark at two
+places away from where the survey did (`sensing.measures`): the square across through rows 1.25 mm above
+and below its middle and
+down through columns 1.25 mm either side, each leg 1.75 mm from its L's corner and 1.5 mm short of its
+end. Each place within 0.35 mm of the fit, and the two within 0.35 mm of each other; a place where nothing
+measures leaves the mark to the other. An L's legs must measure alike in width, the narrower at least 0.7
+of the wider (`survey.LEGS_ALIKE`; the replayed logs came to 0.78 at the least), unless both sides of a
+leg's paper clip. A line runs on past a leg's end only where it stands out at both 1.5 and 2.5 mm past
+it, by half the leg's depth and by 40 levels. The cut then goes through the middle of each mark's three
+measures (`driver.refined`), judged again. The survey's L (`own_ell`) is the first line nearest where it
+is expected that has the L's other leg beside it, and one under half as deep or 0.7 as wide as that leg
+is taken only when no other L turns up. The square: each edge on its own side's ink and paper where the
+ink steps across it (`LINEAR_INK`), a side clipped at the ADC's top exempt from BALANCE, the paper 0.75 mm
+past an edge where 1.25 mm doesn't stand out, the far paper just past the far edge where 6 mm on doesn't
+(`NEAR_FAR`), the square about the first look itself where the rough edge was a glare step, and rows
+1.25 mm above and below where it doesn't measure on its expected row. The placement and its hunt read
+the paper just past the square's right edge where the paper 6 mm on doesn't stand out. A sheet whose
+square's left paper lies past the sensor's reach stops before the survey saying it lies too far left; a
+place past the reach in a search is unknown, in the check too, where it stopped the run. A reading with
+no number at a mark is said as the link (`sensing.no_reading`), in the survey and the check. The check's
+stops say what went wrong (a mark measured elsewhere, legs unlike, a line running on, no reading), and a
+fit whose marks lie too far apart says to check it printed at 100 %. Without the fast reading the run
+stops at once and its menu offers the Cameo's own scan, first, and after any stop of the sensor's
+registration offers it beside "try again" (`cutmenu.SCAN`, `cli._after_stop`): the operator's choice
+only, since a scan miscut a sheet on 2026-11-11. Diagnose reads a2 where the Cameo has it and says which
+it read with. `check_marks` is TB63's alone; its a2 branch and `check_a2`'s `checks`, reached only from a
+test that claimed `held` used it, are gone. The a2 check logs `check_a2` and `check_a2_mark`, and the fit
+it cuts through `sensor_refit`. The replay and both simulators are in `tools/`.
+
+In the reviewer's model (`tools/sensor_sim`), before and after: 600 random in-spec sheets pass 490 and
+568 times, refused 110 and 32; the fits that pass lie within 0.038 and 0.029 mm of the marks (median;
+90th percentile 0.083 and 0.062, the worst 0.27 and 0.29), none over 0.35 either time. The speck passes 6
+of 180 times 2.2 mm off before, none after (all 180 fit). The sealed border turned -1° to 1°: 10 of 42
+refused before, none after. Glare over the square ending 1-3.5 mm past it: 58 of 96 refused before, 2
+after (where it ends 1 mm past); a sharp glare edge across it: 48 of 96 refused before, none after. A
+glare spot on the square's edge: 26 of 108 refused and passes up to 0.36 mm off before, 1 refused and up
+to 0.18 mm after. Every single mark misfound 0.75-2 mm (1,920) and every frame shifted (280) on 40 sheets
+is refused before and after, and every erased mark or leg (420). A glare edge along a faint leg still
+passes fits up to 0.41 mm off (0.54 before), and an unprinted streak along a mark's whole edge up to 0.29
+(0.35). In `tests/a2_sheet.py`, all 48 conditions cut before and after, within 0.135 mm of the marks
+after (0.106 before), and a sharp glare edge across the square's middle, which stopped before, fits
+within 0.2 mm. A sheet takes about 200 readings from the placement to ready to cut, 35-45 s (197 in
+`tests/a2_sheet.py`, 220 in the reviewer's model, median), against 137 and 157, 25-35 s.
+
+Replayed on profiles fitted to every logged a2 load (`tools/replay/model_replay.py --check`), the new
+survey fits each of the 181 loads the code before it fitted exactly where that did (to 0.000 mm); the
+check passes all 134 that cut, reading 120 times; and the fit the job would cut through moves 0.024 mm at
+most from the survey's (0.028 mm from the logged fit, median; 0.077 at the 90th percentile, 0.32 the
+most, the moves of the entry below). Of the 48 that didn't cut, 46 fit and pass; foil-staples 20:03 on
+11-15 stops (laid 0.62 mm left of the mat's zero, the paper left of its square past the sensor's reach,
+which the replay's survey doesn't know about) and Thomil 19:55 on 11-24 still stops on readings the logs
+don't have. The check's places and the paper past each leg's end lie where no log read, so the replay
+takes each mark there to be straight and blank past its end: it shows that right fits pass, not what a
+speck or a streak there would do.
+
+Limits: glare over the square that ends a millimetre or less past it, and a sheet lying 3 mm or more off
+its expected place under glare that ends 1.5 mm past the square, stop (the reviewer's model and the
+probes behind `tests/test_cameo_register_a2.py`); a sharp glare edge across the square's middle fits up
+to 0.2 mm off, the clipped side's halfway lying too near the ink (pinned in that file); glare along a
+faint leg and a streak along a mark's whole edge, above. Each mark's check costs about 10 readings more
+than before, a sheet some 10 s. Not yet run on the Cameo.
 
 ## 2026-12-14: two reviews found the a2 fix of the same day passing fits a millimetre off
 
@@ -174,7 +296,7 @@ edge. Each mark is measured again about the middle its last measure gave until t
 square's near edge is never taken from its size; a place that gave no reading is unknown. The check after
 the fit (`driver.check_a2`) measures every mark again from where the fit puts it and refuses a mark more
 than 0.35 mm from it, or a line running on past a leg's free end as deep as the leg. On a2 `judge` takes
-0.1° to 0.5° off square and 0.5 % of stretch, from the 182 logged fits (0.02-0.36°, -0.22 % to +0.29 %);
+-0.1° to 0.5° off square and 0.5 % of stretch, from the 182 logged fits (0.02-0.36°, -0.22 % to +0.29 %);
 of eight edge-on fits it now refuses all, where 0.4° and 1.5 % passed three. An L's other leg is
 looked for 2 mm either side, and a missing L stops in 20-45 readings. The placement, its hunt and the
 portrait check judge the square by `A2_CONTRAST` against paper read beside it, and halve to its edges at
@@ -188,30 +310,32 @@ and noise; 24 conditions on the deck box and the 3x3), a right fit lands within 
 passes, within 0.15 mm where glare clips the paper on one side of a mark at the ADC's top or rises across
 it within a millimetre; every whole frame shifted 0.75-2 mm and every single mark misfound 0.75-2 mm, on
 either axis, is refused and that mark named; frames on the band, the paper's edge, the sealed border and a
-card's print are refused, the print 1 mm nearer the edge included. Reviewer A's first look, swept over
+card's print are refused, the print 1 mm nearer the edge included. The first of the two reviews found the
+first look in the blur past the square (the first finding above); its sweep of that first look, over
 13,140 starts from 3.6 mm left to 3.6 mm right of the square under paper x0.4-1.5, slopes, blur and glare,
 puts its middle within 0.13 mm (it was 0.95 mm off). A sheet takes 130-190 readings, 25-35 s, against
 95-105 before.
 
-Replayed on profiles fitted to every logged a2 load (`model_replay`, whose control reproduces the code
-that ran to 0.017 mm), the 134 runs that cut all fit again, their mark corners moving 0.03 mm (median; 90th
-percentile 0.08, the most 0.32). Eight move more than 0.1 mm. Six are the square's, and there the new
-square sits within 0.001 mm of the profile's own middle across (median; 0.004 down) where the logged one
-sat 0.020 off (0.008 down); the largest are the two narrow fits that cut, Thomil 20:10 on 11-24 (202.61 mm
-wide to 202.93) and swamps 10:49 on 11-25 (202.71 to 203.02). The other two are the top-right L's legs on
-the faint laminated 3x3 of 2026-12-13 (21:12 and 21:18), 0.07-0.15 mm, where nothing says which is right.
-Each leg otherwise moves 0.007-0.010 mm (median; 90th percentile under 0.03). The check passes all 134,
-every mark measuring again within 0.035 mm of its fit. Of the 48 loads that didn't cut, 47 now fit and
-pass, the 34 the earlier checks refused among them, and the narrow fits of 2026-11-24 to 12-02 come out as
-wide as their sheets' other tries (bun-ball 13:23 from 202.56 to 203.01, swamps 10:41 from 202.66 to
-202.94); Thomil 19:55 on 11-24 stops in the survey, on readings the logs don't have. bun-ball 14:00 and
-14:01 on 11-29 come out 202.82-202.83, on profiles that miss the logs' readings by 23-34 levels:
-unsettled. The check's reading past each leg's end lies where no log read, so the replay can't test it.
-Of the 232 logged placements, the 60 the new rules read only logged points for come out as logged but
-five, each moved one halving step (0.37-0.75 mm) by halfway now lying between the square's middle and the
-paper beside it; the hunt now reads paper past every reading, which the logs don't hold, so the rest
-can't be replayed. Where the placement puts the survey's first look moves no fit: from every first look
-within 3.6 mm of the square's middle that finds the square, the survey measures it within 0.13 mm.
+Replayed on profiles fitted to every logged a2 load (`tools/replay/model_replay.py`, whose control
+reproduces the code that ran to 0.017 mm), the 134 runs that cut all fit again, their mark corners moving
+0.03 mm (median; 90th percentile 0.08, the most 0.32). Eight move more than 0.1 mm. Six are the square's,
+and there the new square sits within 0.001 mm of the profile's own middle across (median; 0.004 down)
+where the logged one sat 0.020 off (0.008 down); the largest are the two narrow fits that cut, Thomil
+20:10 on 11-24 (202.61 mm wide to 202.93) and swamps 10:49 on 11-25 (202.71 to 203.02). The other two are
+the top-right L's legs on the faint laminated 3x3 of 2026-12-13 (21:12 and 21:18), 0.07-0.15 mm, where
+nothing says which is right. Each leg otherwise moves 0.007-0.010 mm (median; 90th percentile under
+0.03). The check passes all 134, every mark measuring again within 0.035 mm of its fit. Of the 48 loads
+that didn't cut, 47 now fit and pass, the 34 the earlier checks refused among them, and the narrow fits
+of 2026-11-24 to 12-02 come out as wide as their sheets' other tries (bun-ball 13:23 from 202.56 to
+203.01, swamps 10:41 from 202.66 to 202.94); Thomil 19:55 on 11-24 stops in the survey, on readings the
+logs don't have. bun-ball 14:00 and 14:01 on 11-29 come out 202.82-202.83, on profiles that miss the
+logs' readings by 23-34 levels: unsettled. The check's reading past each leg's end lies where no log
+read, so the replay can't test it. Of the 232 logged placements, the 60 the new rules read only logged
+points for come out as logged but five, each moved one halving step (0.37-0.75 mm) by halfway now lying
+between the square's middle and the paper beside it; the hunt now reads paper past every reading, which
+the logs don't hold, so the rest can't be replayed. Where the placement puts the survey's first look
+moves no fit: from every first look within 3.6 mm of the square's middle that finds the square, the
+survey measures it within 0.13 mm.
 
 Limits, pinned in tests: where the ADC clips the paper on one side of a mark, that side's halfway lies too
 near the ink, and the mark measures up to 0.13 mm towards it; a faint leg under glare that rises across it
