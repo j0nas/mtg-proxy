@@ -13,7 +13,8 @@ After every cut at a terminal, however it was started, cut-proxies watches the m
 it and loading the next sheet starts that sheet by itself (cli._await_next_sheet). Enter instead
 brings up ``after_cut``: the same job on a new sheet (without proof cuts once a first sheet
 passed them, unless asked), one more pass on this one, only some slots of this one again (after a
-cut that went wrong part way, the sheet reloaded), the blade settings, or done.
+cut that went wrong part way, the sheet reloaded), the blade settings, or done. A deck box
+(deckbox.py) is a job one sheet carries: after its cut the menu comes at once, without a next sheet.
 
 After a stop it watches the mat too (cli._after_stop), finding the Cameo again if it went off. A stop
 before anything was cut starts the job again by itself once the sheet is reloaded, and Enter brings
@@ -34,6 +35,7 @@ from .cutting import (
     BLADE_RANGES,
     BUILT_IN,
     PAPER_WORDS,
+    PRESET_WORDS,
     SLOTS_HELP,
     blade_changes,
     blade_line,
@@ -130,9 +132,9 @@ def ask(via: str, first: str | None = None) -> Picked | None:
 
 
 def paper_choices(first: str) -> list[Choice]:
-    """A choice per paper, ``first`` first and plain paper last, each with its preset's blade as it
-    now cuts."""
-    now = presets()
+    """A choice per paper a 3x3 is printed on, ``first`` first and plain paper last, each with its
+    preset's blade as it now cuts. The deck box's presets cut no 3x3 and aren't among them."""
+    now = {n: p for n, p in presets().items() if n in PAPER_WORDS}
     also = {"paper": ", calibration sheets"}
     return [
         Choice(
@@ -145,10 +147,13 @@ def paper_choices(first: str) -> list[Choice]:
 
 
 def preset_choices(first: str) -> list[Choice]:
-    """A choice per preset, ``first`` first, each with its blade as it now cuts."""
+    """A choice per preset, ``first`` first, each with what it cuts and its blade as it now cuts."""
     now = presets()
     return [
-        Choice(f"{n}: {blade_line(p)}{' (saved)' if blade_changes(n) else ''}", n)
+        Choice(
+            f"{n} ({PRESET_WORDS.get(n, n)}): {blade_line(p)}" + (" (saved)" if blade_changes(n) else ""),
+            n,
+        )
         for n, p in sorted(now.items(), key=lambda kv: kv[0] != first)
     ]
 
@@ -226,14 +231,15 @@ def ask_slots() -> tuple[int, ...] | None:
     return parse_slots(text) if text.strip() else None
 
 
-def after_cut(sheet: int, proof: bool = False, slots: bool = True) -> str:
+def after_cut(sheet: int, proof: bool = False, slots: bool = True, next_sheet: bool = True) -> str:
     """What's next: "next" (same job, new sheet), "pass" (one more pass on this sheet), "slots"
     (some of this sheet's cards again, at full passes: ``slots`` False leaves it out, for an --svg
     sheet), "blade" (the blade settings, then this menu again) or "done". A proofed job's next sheet
-    skips the proof cuts; "next-proof" asks for them again."""
+    skips the proof cuts; "next-proof" asks for them again. ``next_sheet`` False leaves the next
+    sheet out, for a job only one sheet carries (a deck box)."""
     nxt = "next sheet: it's loaded, cut it now, same job"
-    choices = [Choice(f"{nxt}, no proof cuts" if proof else nxt, "next")]
-    if proof:
+    choices = [Choice(f"{nxt}, no proof cuts" if proof else nxt, "next")] if next_sheet else []
+    if proof and next_sheet:
         choices.append(Choice("next sheet, proof cuts first", "next-proof"))
     return _select(
         f"Sheet {sheet} done:",

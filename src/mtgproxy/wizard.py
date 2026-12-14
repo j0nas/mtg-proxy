@@ -16,7 +16,7 @@ import typer
 from pypdf import PdfReader
 from questionary import Choice
 
-from . import build, cli, combine, cutmenu, printing, scans
+from . import build, cli, combine, cutmenu, deckbox, printing, scans
 from .paths import SIDECAR_NAME
 from .sidecar import RunInfo, runs_parent
 
@@ -42,6 +42,7 @@ def run() -> None:
         "make": ("Make sheets from a deck", make),
         "print": ("Print a sheet", print_sheet),
         "cut": ("Cut a sheet", cut_sheet),
+        "deckbox": ("Cut a deck box", deck_box),
         "blade": ("Blade settings: more force for a dull blade", blade_settings),
         "redo": ("Requeue miscut cards", redo),
         "backlog": ("Make the backlog sheet", backlog_sheet),
@@ -198,6 +199,196 @@ def cut_sheet(run: Path | None = None) -> None:
         probe=probe,
         slots=cutmenu.say(picked.slots),
     )
+
+
+# --- deck box -------------------------------------------------------------------
+BACK = Choice("back", "back")
+BARE_PRINT = (
+    "Load the bare print on the mat: print up, landscape with the square top-left (it comes out of the "
+    "printer portrait), the paper's top-left corner on the grid's. Lid closed."
+)
+LAMINATED = (
+    "Load it print up, landscape with the square top-left, the whole pouch on the tacky area with the "
+    "pouch's top-left corner on the grid's, pressed down with the mat on a table (on anything soft it "
+    "bonds in waves the sensor reads as ink). Lid closed."
+)
+AFTER_WINDOW = (
+    "Lift the window piece off the mat. Next: let the ink dry, laminate it (paper centred in the pouch, "
+    'an even border all round) and let it cool flat under a few books; then "Cut a deck box" again for '
+    "the box."
+)
+
+
+def deck_box() -> None:
+    """A sheet the deck box workbench handed over (deckbox.py, docs/deck-box.md): its window from the
+    bare print first when it has one, then the box once it is laminated. Each cut is cli.cut_flow's
+    loop for that one sheet, and sheet.json keeps what is cut and how many proof targets are used."""
+    problems: list[str] = []
+    found = deckbox.sheets(problems)
+    for p in problems:
+        typer.echo(f"warning: {p}", err=True)
+    if not found:
+        typer.echo(
+            f"no deck box handed over yet ({deckbox.deck_boxes()}): print one from the deck box workbench"
+        )
+        return
+    picked = _ask(
+        questionary.select("Which deck box?", choices=[Choice(s.describe(), s.id) for s in found] + [BACK])
+    )
+    if picked == "back":
+        return
+    sheet = next(s for s in found if s.id == picked)
+    open_window = sheet.window_uncut()
+    if sheet.next() == "window":
+        what = _ask(
+            questionary.select(
+                f"{sheet.title}'s window isn't cut:",
+                choices=[
+                    Choice("cut it now, from the bare print (before laminating)", "window"),
+                    Choice("dry run of the window cut: no machine, checks the job", "dry-run"),
+                    Choice("laminated already: cut the window open with the box", "open"),
+                    BACK,
+                ],
+            )
+        )
+        if what == "back":
+            return
+        if what != "open":
+            _cut_window(sheet, dry_run=what == "dry-run")
+            return
+        sheet.laminated = deckbox.now_iso()  # what the operator says the sheet is
+        sheet.save()
+    elif open_window:
+        typer.echo(
+            f"{sheet.title} was laminated before its window was cut: the window is cut open with the box."
+        )
+    _cut_box(sheet, open_window)
+
+
+def _cut_window(sheet: deckbox.Sheet, dry_run: bool) -> None:
+    first = deckbox.WINDOW_STOCK_FOR.get(sheet.paper, "220")
+    stocks = sorted(deckbox.WINDOW_STOCKS, key=lambda s: s != first)
+    stock = _ask(
+        questionary.select(
+            "Printed on:",
+            choices=[Choice(f"{deckbox.STOCK_WORDS[s]}: {deckbox.window_line(s)}", s) for s in stocks],
+        )
+    )
+    typer.echo(BARE_PRINT)
+    _run(sheet, deckbox.plan_window(sheet, stock, dry_run=dry_run))
+    if not dry_run and deckbox.Sheet.read(sheet.dir).window_cut:
+        typer.echo(AFTER_WINDOW)
+
+
+def _cut_box(sheet: deckbox.Sheet, open_window: bool) -> None:
+    stock = _ask_stock(sheet)
+    if stock is None:
+        return
+    blade = deckbox.laminated_blade(stock)
+    typer.echo(
+        f"Folds scored first (force {deckbox.BOX_SCORE['score_force']} · depth "
+        f"{deckbox.BOX_SCORE['score_depth']} · speed {deckbox.BOX_SCORE['score_speed']}), then the box at "
+        f"{blade.line()}, for a {blade.sandwich:.2f} mm sandwich."
+    )
+    for note in deckbox.blade_notes(blade):
+        typer.secho(f"  ! {note}", fg="yellow")
+    typer.echo(LAMINATED)
+    modes = []
+    if deckbox.is_done(sheet.box_cut):
+        modes.append(Choice("one more pass: rescans, cuts once, the folds left as they are", "pass"))
+    modes.append(Choice("cut the whole box again" if modes else "cut the box", "cut"))
+    left, total = sheet.targets_left(), len(sheet.targets)
+    if left:
+        modes.append(
+            Choice(
+                f"a proof cut on target {total - left + 1} of {total} first, then y cuts / r rescans / q stops "
+                "(after the blade or its holder was reseated)",
+                "proof",
+            )
+        )
+    modes += [
+        Choice("dry run: no machine, checks the job", "dry-run"),
+        Choice("probe: scan the marks, log what the machine reports, cut nothing", "probe"),
+        Choice(
+            "diagnose: read across every mark, cut nothing (a sheet that won't register, ~4 min)", "diagnose"
+        ),
+        BACK,
+    ]
+    if total and not left:
+        typer.echo(
+            f"All {total} proof targets on this sheet are cut: no proof cut; the sensor check reads every mark."
+        )
+    mode = _ask(questionary.select("Box:", choices=modes))
+    if mode == "back":
+        return
+    plan = deckbox.plan_box(
+        sheet,
+        stock,
+        proof=mode == "proof",
+        open_window=open_window,
+        passes=1 if mode == "pass" else None,
+        dry_run=mode == "dry-run",
+        probe=mode == "probe",
+        diagnose=mode == "diagnose",
+    )
+    _run(sheet, plan)
+
+
+def _ask_stock(sheet: deckbox.Sheet) -> deckbox.Laminated | None:
+    """What the sheet is laminated in: Enter for its stock as last cut, or the print paper's weight in
+    an 80 µm pouch; "another" asks both numbers."""
+    usual = sheet.stock()
+    b = deckbox.laminated_blade(usual)
+    tag = "" if b.measured else (", past what the blade cuts" if b.beyond else ", worked out, never cut")
+    pick = _ask(
+        questionary.select(
+            "Laminated in:",
+            choices=[
+                Choice(
+                    f"{usual.laminate_um} µm pouch, {usual.paper_gsm} gsm paper: {b.line()}{tag}", "usual"
+                ),
+                Choice("another pouch or paper (asks)", "other"),
+                BACK,
+            ],
+        )
+    )
+    if pick == "back":
+        return None
+    if pick == "usual":
+        return usual
+    um = _ask_number(f"Laminate, µm a film (now {usual.laminate_um}; empty keeps it):", deckbox.UM_RANGE)
+    gsm = _ask_number(f"Paper, g/m² (now {usual.paper_gsm}; empty keeps it):", deckbox.GSM_RANGE)
+    return deckbox.Laminated(gsm or usual.paper_gsm, um or usual.laminate_um)
+
+
+def _ask_number(message: str, within: tuple[int, int]) -> int | None:
+    lo, hi = within
+
+    def check(text: str) -> bool | str:
+        if not text.strip():
+            return True
+        return (text.strip().isdigit() and lo <= int(text) <= hi) or f"a whole number, {lo}-{hi}"
+
+    text = _ask(questionary.text(message, validate=check)).strip()
+    return int(text) if text else None
+
+
+def _run(sheet: deckbox.Sheet, plan: deckbox.Plan) -> None:
+    """The plan through cli.cut_flow, whose loop offers one more pass after the cut; back to the menu
+    after, with what to try when a real cut stopped."""
+    for note in plan.notes:
+        typer.secho(f"  ! {note}", fg="yellow")
+    try:
+        cli.cut_flow(**plan.flow, one_sheet=True, after_run=deckbox.recorder(sheet, plan))
+    except typer.Exit as e:
+        flow = plan.flow
+        if e.exit_code and not (flow.get("dry_run") or flow.get("probe") or flow.get("diagnose")):
+            typer.echo(
+                "A sheet that won't register: unload it, press it flat onto the mat on a table, and try "
+                "again. Still not: diagnose (in this menu, or mtg-proxy deckbox cut "
+                f"{sheet.name} --diagnose) reads across every mark without a scan, about 4 minutes, and "
+                "says which one reads wrong."
+            )
 
 
 def blade_settings() -> None:

@@ -10,7 +10,8 @@ import typer
 from pypdf import PdfWriter
 from typer.testing import CliRunner
 
-from mtgproxy import build, cli, cutmenu, printing, wizard
+from mtgproxy import build, cli, cutmenu, cutting, deckbox, printing, wizard
+from mtgproxy.cameo import geometry
 from mtgproxy.sidecar import RunInfo
 
 CANCEL = object()  # Ctrl-C at a question
@@ -337,7 +338,7 @@ def test_blade_settings_from_the_menu_save_more_force(monkeypatch, capsys):
 
     asked = script(monkeypatch, "blade", "laminate", "force", "+1", "done", "quit")
     start()
-    assert asked[0][2][3] == "Blade settings: more force for a dull blade"
+    assert "Blade settings: more force for a dull blade" in asked[0][2]
     assert asked[1][1] == "Blade settings of which preset?"
     assert cutting.presets()["laminate"].force == 21
     assert (
@@ -583,3 +584,209 @@ def test_the_cut_after_a_print_puts_that_runs_paper_first_whatever_was_made_sinc
     asked = script(monkeypatch, "quit")
     assert cutmenu.ask("Bluetooth") is None  # the newest run decides
     assert asked[0][2][0] == "Cut a laminated 3x3 · Bluetooth" and later.is_file()
+
+
+# --- deck box ----------------------------------------------------------------------------------
+@pytest.fixture
+def sheet_files(tmp_path):
+    from test_deckbox import BOX, WINDOW
+
+    box, window = tmp_path / "box.svg", tmp_path / "window.svg"
+    box.write_text(BOX)
+    window.write_text(WINDOW)
+    return {"box": box, "window": window}
+
+
+def hand(sheet_files, name="anti-venom", window=True, printed="2026-12-13T21:04:00", **state):
+    from test_deckbox import hand_over
+
+    return hand_over(sheet_files, name, window=window, printed=printed, **state)
+
+
+class Jobs(list):
+    through: dict
+
+
+@pytest.fixture
+def box_cuts(monkeypatch):
+    """cli.cut_flow stands in: records its arguments and tells the sheet's recorder the cut went
+    through (``through`` False: it stopped), its proof cuts moving ``proof_from`` on by one."""
+    jobs = Jobs()
+    through = {"ok": True}
+
+    def flow(**kw):
+        jobs.append(kw)
+        o = cutting.CutOptions(dry_run=kw.get("dry_run", False), proof_from=kw.get("proof_from", 0))
+        o.proof_from += bool(kw.get("proof"))
+        kw["after_run"](o, through["ok"])
+        raise typer.Exit(0 if through["ok"] else 1)
+
+    monkeypatch.setattr(cli, "cut_flow", flow)
+    jobs.through = through
+    return jobs
+
+
+def test_cut_a_deck_box_with_none_handed_over_says_so(monkeypatch, cuts, capsys):
+    asked = script(monkeypatch, "deckbox", "quit")
+    start()
+    assert "Cut a deck box" in asked[0][2]
+    assert cuts == [] and "no deck box handed over yet" in capsys.readouterr().out
+
+
+def test_a_window_box_cuts_its_window_from_the_bare_print_first(monkeypatch, sheet_files, box_cuts, capsys):
+    s = hand(sheet_files)
+    asked = script(monkeypatch, "deckbox", s.id, "window", "220", "quit")
+    start()
+    assert asked[1][1:] == (
+        "Which deck box?",
+        ["Anti Venom · printed 2026-12-13 21:04 · window next", "back"],
+    )
+    assert asked[2][1:] == (
+        "Anti Venom's window isn't cut:",
+        [
+            "cut it now, from the bare print (before laminating)",
+            "dry run of the window cut: no machine, checks the job",
+            "laminated already: cut the window open with the box",
+            "back",
+        ],
+    )
+    assert asked[3][1] == "Printed on:"  # the print paper's stock first
+    assert (
+        asked[3][2][0] == "220 gsm Premium Glossy: force 33 · speed 4 · depth 3 · 2 passes, the window blade"
+    )
+    (k,) = box_cuts
+    assert (k["svg"].name, k["preset"], k["paper_at"], k["reg_inset"]) == (
+        "anti-venom-window.svg",
+        "window",
+        "0,0",
+        5,
+    )
+    assert k["one_sheet"] and k["no_run"] and not k["dry_run"]
+    out = capsys.readouterr().out
+    assert wizard.BARE_PRINT in out and wizard.AFTER_WINDOW in out
+    after = deckbox.Sheet.read(s.dir)
+    assert after.window_cut and not after.laminated and after.next() == "box"
+
+
+def test_a_window_dry_run_keeps_nothing(monkeypatch, sheet_files, box_cuts, capsys):
+    s = hand(sheet_files, paper="glossy")
+    asked = script(monkeypatch, "deckbox", s.id, "dry-run", "cardstock", "quit")
+    start()
+    assert asked[3][2][0].startswith("cardstock or glossy photo paper: force 20")  # glossy's stock first
+    assert box_cuts[0]["dry_run"] and box_cuts[0]["force"] == 20
+    assert deckbox.Sheet.read(s.dir).window_cut is None and wizard.AFTER_WINDOW not in capsys.readouterr().out
+
+
+def test_laminated_already_cuts_the_window_open_with_the_box(monkeypatch, sheet_files, box_cuts):
+    s = hand(sheet_files)
+    asked = script(monkeypatch, "deckbox", s.id, "open", "usual", "cut", "quit")
+    start()
+    assert asked[3][1:] == (
+        "Laminated in:",
+        [
+            "80 µm pouch, 220 gsm paper: force 33 · speed 4 · depth 6 · 4 passes",
+            "another pouch or paper (asks)",
+            "back",
+        ],
+    )
+    (k,) = box_cuts
+    assert (k["svg"].name, k["preset"], k["paper_at"]) == ("anti-venom-box.svg", "box", "5.5,2.75")
+    assert len(geometry.load_kinds(k["svg"])[0]) == 2  # the box's outline and the window's
+    assert (k["score_force"], k["score_depth"], k["score_speed"]) == (15, 3, 10)
+    after = deckbox.Sheet.read(s.dir)
+    assert after.box_cut and after.window_cut and after.window_open and after.next() == "cut"
+
+
+def test_a_sheet_laminated_before_its_window_was_cut_goes_straight_to_the_box(
+    monkeypatch, sheet_files, box_cuts, capsys
+):
+    s = hand(sheet_files, laminated=True)
+    asked = script(monkeypatch, "deckbox", s.id, "back", "quit")
+    start()
+    assert asked[2][1] == "Laminated in:" and box_cuts == []
+    assert (
+        "laminated before its window was cut: the window is cut open with the box" in capsys.readouterr().out
+    )
+
+
+def test_the_box_offers_a_proof_cut_on_the_next_target_and_keeps_count(monkeypatch, sheet_files, box_cuts):
+    s = hand(sheet_files, window=False, proof_targets_used=1)
+    asked = script(monkeypatch, "deckbox", s.id, "usual", "proof", "quit")
+    start()
+    assert asked[3][1:] == (
+        "Box:",
+        [
+            "cut the box",
+            "a proof cut on target 2 of 3 first, then y cuts / r rescans / q stops (after the blade or its "
+            "holder was reseated)",
+            "dry run: no machine, checks the job",
+            "probe: scan the marks, log what the machine reports, cut nothing",
+            "diagnose: read across every mark, cut nothing (a sheet that won't register, ~4 min)",
+            "back",
+        ],
+    )
+    (k,) = box_cuts
+    assert k["proof"] and k["proof_from"] == 1 and len(k["proof_target"]) == 3
+    after = deckbox.Sheet.read(s.dir)
+    assert after.proof_targets_used == 2 and after.box_cut and after.laminated
+
+
+def test_a_cut_box_offers_one_more_pass_first_and_no_proof_once_its_targets_are_used(
+    monkeypatch, sheet_files, box_cuts, capsys
+):
+    s = hand(sheet_files, window=False, box_cut="2026-12-14T10:00:00", proof_targets_used=3)
+    asked = script(monkeypatch, "deckbox", s.id, "usual", "pass", "quit")
+    start()
+    assert asked[1][2][0] == "Anti Venom · printed 2026-12-13 21:04 · cut 2026-12-14 10:00"
+    assert asked[3][2][:2] == [
+        "one more pass: rescans, cuts once, the folds left as they are",
+        "cut the whole box again",
+    ]
+    assert not any("proof" in t for t in asked[3][2])
+    assert "All 3 proof targets on this sheet are cut" in capsys.readouterr().out
+    (k,) = box_cuts
+    assert (k["passes"], k["no_scores"]) == (1, True)
+
+
+def test_another_pouch_asks_its_numbers_and_warns_past_what_the_blade_cuts(
+    monkeypatch, sheet_files, box_cuts, capsys
+):
+    s = hand(sheet_files, window=False)
+    asked = script(monkeypatch, "deckbox", s.id, "other", "125", "", "cut", "quit")
+    start()
+    assert [m for k, m, _ in asked if k == "text"] == [
+        "Laminate, µm a film (now 80; empty keeps it):",
+        "Paper, g/m² (now 220; empty keeps it):",
+    ]
+    (k,) = box_cuts
+    assert (k["force"], k["speed"], k["depth"], k["passes"]) == (33, 4, 7, 5)
+    assert "past what the AutoBlade cuts through" in capsys.readouterr().out
+    assert (deckbox.Sheet.read(s.dir).laminate_um, deckbox.Sheet.read(s.dir).paper_gsm) == (125, 220)
+
+
+def test_a_box_cut_that_stops_says_what_to_try_and_isnt_done(monkeypatch, sheet_files, box_cuts, capsys):
+    s = hand(sheet_files, window=False)
+    box_cuts.through["ok"] = False
+    script(monkeypatch, "deckbox", s.id, "usual", "cut", "quit")
+    start()
+    assert "A sheet that won't register" in capsys.readouterr().out
+    after = deckbox.Sheet.read(s.dir)
+    assert after.box_cut is None and after.laminated and after.next() == "box"
+
+
+def test_a_deck_box_runs_through_the_real_cut_loop_with_no_next_sheet(monkeypatch, sheet_files):
+    s = hand(sheet_files, window=False)
+    jobs = []
+    monkeypatch.setattr(cutting, "run_cut", lambda o: jobs.append(o) or 0)
+    monkeypatch.setattr(
+        cutting, "wait_for_next_sheet", lambda *a, **k: pytest.fail("watched for a next sheet")
+    )
+    asked = script(monkeypatch, "deckbox", s.id, "usual", "cut", "pass", "done", "quit")
+    start()
+    assert [m for _, m, _ in asked][-3:] == ["Sheet 1 done:", "Sheet 1 done:", "mtg-proxy:"]
+    assert not any("next sheet" in t for t in asked[-2][2])
+    assert [(j.passes, j.scores, j.svg.name) for j in jobs] == [
+        (4, True, "anti-venom-box.svg"),
+        (1, False, "anti-venom-box.svg"),
+    ]
+    assert deckbox.Sheet.read(s.dir).box_cut

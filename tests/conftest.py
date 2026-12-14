@@ -27,6 +27,14 @@ def proxies_root(tmp_path_factory, monkeypatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def deck_boxes(tmp_path_factory, monkeypatch) -> Path:
+    """Deck box sheets handed over go to $MTG_PROXY_DECK_BOXES: a fresh folder, never output/deck-boxes."""
+    root = tmp_path_factory.mktemp("deck-boxes")
+    monkeypatch.setenv("MTG_PROXY_DECK_BOXES", str(root))
+    return root
+
+
+@pytest.fixture(autouse=True)
 def blade_file(tmp_path_factory, monkeypatch) -> Path:
     """Cuts take the built-in presets: the operator's saved blade settings (data/blade.json) stay out
     of tests, which save their own to a fresh file."""

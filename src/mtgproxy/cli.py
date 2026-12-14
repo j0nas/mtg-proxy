@@ -7,6 +7,7 @@ import select
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -22,6 +23,7 @@ from . import (
     combine,
     cutmenu,
     cutting,
+    deckbox,
     engine,
     layout,
     manifest,
@@ -37,7 +39,7 @@ from .cache import ImageCache
 from .decks import DeckError, is_double_sided, normalize_boards
 from .layout import NOMINAL_CARDS, LayoutError
 from .manifest import ManifestError
-from .paths import NOTES_NAME, SCM, cache_dir, out_root
+from .paths import NOTES_NAME, SCM, cache_dir, deck_boxes, out_root
 from .sidecar import RunInfo, find_run, find_sidecar, runs_parent
 
 app = typer.Typer(
@@ -82,9 +84,11 @@ def parse_paper_at(value: str) -> tuple[float, float]:
 
 def default_paper_at(preset: str) -> tuple[float, float]:
     """Where the paper is expected without --paper-at: a laminated sheet where the cut logs found
-    them (cutting.LAMINATED_AT), a foil sheet where it should be laid (cutting.FOIL_AT), plain paper
-    on the grid's corner."""
-    return {"laminate": cutting.LAMINATED_AT, "foil": cutting.FOIL_AT}.get(preset, (0.0, 0.0))
+    them (cutting.LAMINATED_AT), a deck box's in its pouch on the tack (deckbox.paper_at), a foil
+    sheet where it should be laid (cutting.FOIL_AT), plain paper and a deck box's bare print on the
+    grid's corner."""
+    at = {"laminate": cutting.LAMINATED_AT, "foil": cutting.FOIL_AT, "box": deckbox.paper_at()}
+    return at.get(preset, (0.0, 0.0))
 
 
 def parse_target(value: str) -> tuple[float, float]:
@@ -400,8 +404,8 @@ def cut(
             "--preset",
             help="blade settings: laminate (force 20, speed 25, depth 5, 3 passes) | "
             "paper (force 10, speed 5, depth 1, 1 pass) | foil (force 7, speed 13, depth 2, 1 pass: kiss-cuts "
-            "holographic sticker paper); default: the sheet's, foil for a --foil run, else laminate. "
-            "The flags below override",
+            "holographic sticker paper) | box and window (the deck box's: `mtg-proxy deckbox cut` picks "
+            "them); default: the sheet's, foil for a --foil run, else laminate. The flags below override",
         ),
     ] = None,
     force: Annotated[int | None, typer.Option(min=1, max=40)] = None,
@@ -675,6 +679,8 @@ def cut_flow(
     scan_start: list[str] | None = None,
     paper_at: str | None = None,
     verbose: bool = False,
+    one_sheet: bool = False,
+    after_run: Callable[[cutting.CutOptions, bool], None] | None = None,
 ) -> None:
     """Cut a sheet and then watch the mat for the next, as `cut` does once its menu is answered. The
     defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit. ``no_run``:
@@ -683,7 +689,12 @@ def cut_flow(
 
     At a terminal a stop at the machine is recovered from (``_after_stop``): with nothing cut, the
     same job starts again once the sheet is reloaded; after part of the cut, a menu offers the cards
-    not cut yet. From a script any stop exits 1."""
+    not cut yet. From a script any stop exits 1.
+
+    ``one_sheet``: the job is one sheet's alone (a deck box), so after its cut the menu comes at once,
+    with no next sheet, and the mat isn't watched for one. ``after_run`` hears every run that reached
+    for the machine, with its options (``proof_from`` how many proof targets are cut by then) and
+    whether the cut went through (deckbox.recorder)."""
     tell.verbose = verbose
     info: RunInfo | None = None
     sidecar = None if no_run else find_sidecar(run)
@@ -748,6 +759,8 @@ def cut_flow(
         try:
             rc = cutting.run_cut(o)
         except cutting.CutError as e:
+            if after_run and e.stage != "job":
+                after_run(o, False)
             tell.failed(str(e), e.detail, e.log)
             if e.stage == "job" or not _at_terminal():  # a job that can't be cut stops the same way again
                 raise typer.Exit(1) from None
@@ -758,11 +771,17 @@ def cut_flow(
             continue
         except (engine.EngineMissing, LayoutError, RuntimeError) as e:
             fail(str(e))
+        if after_run:
+            after_run(o, rc == 0)
         if rc or o.dry_run or o.probe or o.sense or o.diagnose:
             break
         if not _at_terminal():
             break
-        then = _await_next_sheet(o, sheet)
+        if one_sheet:
+            tell.line("Lift a corner before you unload: if it holds on, one more pass")
+            then = "menu"
+        else:
+            then = _await_next_sheet(o, sheet)
         while then in ("menu", "blade"):
             if then == "blade":
                 cutmenu.edit_blade(preset)
@@ -771,7 +790,7 @@ def cut_flow(
                 held = [f"--{k}" for k, g in zip(cutting.BLADE_RANGES, given, strict=True) if g is not None]
                 tell.line(f"This job cuts at {cutting.blade_line(now)} from here"
                           + (f", {' '.join(held)} as given" if held else ""))  # fmt: skip
-            then = cutmenu.after_cut(sheet, proof=job.proof, slots=job.svg is None)
+            then = cutmenu.after_cut(sheet, proof=job.proof, slots=job.svg is None, next_sheet=not one_sheet)
         if then in ("next", "next-proof") and o.slots is not None:
             tell.line(
                 f"Sheet {sheet + 1} is a new sheet: every card on it is cut, not only slots {layout.say_slots(o.slots)}"
@@ -1012,7 +1031,7 @@ BladeValue = Annotated[str | None, typer.Option(metavar="N|+N|-N", help="a numbe
     )
 )
 def blade(
-    preset: Annotated[str | None, typer.Argument(help="laminate, paper or foil")] = None,
+    preset: Annotated[str | None, typer.Argument(help="laminate, paper, foil, box or window")] = None,
     force: BladeValue = None,
     speed: BladeValue = None,
     depth: BladeValue = None,
@@ -1429,6 +1448,197 @@ def _fresh_name(parent: Path, base: str) -> str:
     while (parent / name).exists():
         name, n = f"{base}-{n}", n + 1
     return name
+
+
+deckbox_app = typer.Typer(
+    invoke_without_command=True,
+    no_args_is_help=False,
+    help=(
+        "The paper deck box: sheets the deck box workbench printed and handed over (add), cut here from "
+        "the bare print to the box (cut; the wizard's 'Cut a deck box'). Bare, it lists them. "
+        "docs/deck-box.md is the runbook."
+    ),
+)
+app.add_typer(deckbox_app, name="deckbox")
+
+
+@deckbox_app.callback()
+def deckbox_main(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        deckbox_list()
+
+
+@deckbox_app.command(name="list", help="The sheets handed over, work left first, newest first.")
+def deckbox_list() -> None:
+    problems: list[str] = []
+    found = deckbox.sheets(problems)
+    for p in problems:
+        typer.echo(f"warning: {p}", err=True)
+    if not found:
+        typer.echo(f"no deck box sheet handed over yet ({deck_boxes()})")
+        return
+    width = max(len(s.id) for s in found)
+    for s in found:
+        typer.echo(f"{s.id:<{width}}  {s.describe()}")
+
+
+@deckbox_app.command(
+    name="add",
+    help=(
+        "Take a printed deck box sheet over from the workbench: its cut files are copied into "
+        "output/deck-boxes/<name>.<time>/ with a sheet.json of its own, and it is cut from there. "
+        "Each add is a new printed sheet, its proof targets all uncut."
+    ),
+)
+def deckbox_add(
+    name: Annotated[str, typer.Option("--name", help="the deck's id: lowercase letters, digits, dashes")],
+    title: Annotated[str, typer.Option("--title", help="the box's title, as the lists show it")],
+    box: Annotated[Path, typer.Option("--box", help="the box's cut file, an SVG with its page in mm")],
+    inset: Annotated[
+        float, typer.Option("--inset", help="the marks' corners' distance from the paper's edges, mm")
+    ],
+    paper: Annotated[
+        str, typer.Option("--paper", help="the paper it printed on: plain | glossy | premium (220 gsm)")
+    ],
+    window: Annotated[
+        Path | None, typer.Option("--window", help="the window's cut file, for a box with a window")
+    ] = None,
+    target: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--target",
+            metavar="X,Y",
+            help="a proof target's centre, mm from the page's top-left corner; repeat for each, in order",
+        ),
+    ] = None,
+    target_size: Annotated[float, typer.Option("--target-size", help="the proof targets' side, mm")] = 3.0,
+    printed: Annotated[
+        str | None, typer.Option("--printed", help="when it printed, ISO date-time (default: now)")
+    ] = None,
+) -> None:
+    try:
+        sheet = deckbox.add(
+            name,
+            title,
+            box,
+            inset,
+            paper,
+            window=window,
+            targets=[deckbox.parse_target(t) for t in target or []],
+            target_size=target_size,
+            printed=printed,
+        )
+    except deckbox.DeckBoxError as e:
+        fail(str(e))
+    typer.echo(deckbox.handed_over_line(sheet))
+
+
+@deckbox_app.command(
+    name="cut",
+    help=(
+        "Cut a handed-over deck box sheet on the Cameo: the box, laminated, or with --window its window, "
+        "from the bare print before laminating. NAME is the deck's id (its newest sheet) or a sheet's "
+        "folder from `deckbox list`. Keeps in the sheet's sheet.json what is cut and how many proof "
+        "targets are used."
+    ),
+)
+def deckbox_cut(
+    name: Annotated[str, typer.Argument(help="the deck's id, or a sheet's folder name")],
+    window: Annotated[
+        bool, typer.Option("--window", help="cut the window, from the bare print (before laminating)")
+    ] = False,
+    proof: Annotated[
+        bool,
+        typer.Option(
+            "--proof",
+            help="a proof cut on the next proof target first, then y cuts / r rescans / q stops (the box "
+            "only; after the blade or its holder was reseated)",
+        ),
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("-n", "--dry-run", help="no machine: runs the whole job against a stand-in")
+    ] = False,
+    passes: Annotated[
+        int | None,
+        typer.Option(
+            "--passes",
+            min=1,
+            max=8,
+            help="one more pass on a cut that isn't through: N passes, the scored folds left as they are",
+        ),
+    ] = None,
+    paper_gsm: Annotated[
+        int | None,
+        typer.Option(
+            "--paper-gsm", min=60, max=400, help="the box's paper, g/m² (default: the print paper's)"
+        ),
+    ] = None,
+    laminate: Annotated[
+        int | None,
+        typer.Option("--laminate", min=25, max=250, help="each of the pouch's films, µm (default 80)"),
+    ] = None,
+    open_window: Annotated[
+        bool,
+        typer.Option(
+            "--open-window",
+            help="laminated before its window was cut: cut the window through the laminate with the box",
+        ),
+    ] = False,
+    stock: Annotated[
+        str | None,
+        typer.Option(
+            "--stock",
+            help="the window's bare print: 220 | cardstock | paper (default: from the paper it printed on)",
+        ),
+    ] = None,
+    margin: Annotated[
+        float,
+        typer.Option("--margin", min=0, max=8, help="how far the pouch reaches past the paper, mm"),
+    ] = deckbox.POUCH_MARGIN,
+    probe: Annotated[
+        bool, typer.Option("--probe", help="scan the marks, log what the machine reports; cut nothing")
+    ] = False,
+    diagnose: Annotated[
+        bool,
+        typer.Option(
+            "--diagnose",
+            help="before any scan, read across every mark and say how each reads (about 4 minutes); cut "
+            "nothing. For a sheet that won't register",
+        ),
+    ] = False,
+    ble: Annotated[
+        bool, typer.Option("--ble/--usb", help="connect over Bluetooth LE (default) or the USB cable")
+    ] = True,
+    verbose: Annotated[
+        bool, typer.Option("--verbose", "-v", help="show the readings and settings behind each line")
+    ] = False,
+    allow_stale: Annotated[
+        bool, typer.Option("--allow-stale", help="run even when this checkout is behind GitHub")
+    ] = False,
+) -> None:
+    _fresh(allow_stale)
+    if window:
+        box_only = {"--proof": proof, "--paper-gsm": paper_gsm, "--laminate": laminate,
+                    "--open-window": open_window, "--margin": margin != deckbox.POUCH_MARGIN}  # fmt: skip
+        if given := [flag for flag, v in box_only.items() if v]:
+            fail(f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} for the box cut, not --window's")
+    elif stock is not None:
+        fail("--stock is the window's bare print: give it with --window")
+    try:
+        sheet = deckbox.find(name)
+        if window:
+            plan = deckbox.plan_window(sheet, stock, passes, dry_run, probe, diagnose)
+        else:
+            base = sheet.stock()
+            stocked = deckbox.Laminated(paper_gsm or base.paper_gsm, laminate or base.laminate_um)
+            plan = deckbox.plan_box(
+                sheet, stocked, proof, open_window, margin, passes, dry_run, probe, diagnose
+            )
+    except deckbox.DeckBoxError as e:
+        fail(str(e))
+    for note in plan.all_notes():
+        tell.line(note, warn=True)
+    cut_flow(**plan.flow, ble=ble, verbose=verbose, one_sheet=True, after_run=deckbox.recorder(sheet, plan))
 
 
 @app.command(name="print", help="Print a PDF on the Windows PC's Epson queues (never from the Mac).")

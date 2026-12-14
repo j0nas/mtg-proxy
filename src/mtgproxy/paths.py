@@ -31,3 +31,10 @@ def cache_dir() -> Path:
     xdg = os.environ.get("XDG_CACHE_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
     return base / "mtg-proxy"
+
+
+def deck_boxes() -> Path:
+    """Where the deck box sheets handed over live, one folder each (deckbox.py): $MTG_PROXY_DECK_BOXES,
+    else output/deck-boxes in this checkout, beside the cut logs."""
+    env = os.environ.get("MTG_PROXY_DECK_BOXES")
+    return Path(env).expanduser() if env else ROOT / "output" / "deck-boxes"

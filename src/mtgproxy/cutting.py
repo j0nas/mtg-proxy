@@ -77,8 +77,8 @@ class Preset:
 
 # The presets as built in; cuts take ``presets()``, these with the operator's saved changes on top.
 BUILT_IN = {
-    # Jonas's proven proxy preset: 130 gsm glossy in 80 µm pouches, and the laminated deck box. Depth 5
-    # cut four laminated 3x3 sheets cleanly in a row, where depth 4 left spots attached (2026-10-25).
+    # Jonas's proven proxy preset: 130 gsm glossy in 80 µm pouches. Depth 5 cut four laminated 3x3
+    # sheets cleanly in a row, where depth 4 left spots attached (2026-10-25).
     "laminate": Preset(force=20, speed=25, depth=5, passes=3),
     # Plain copier paper, cut cleanly through (calibration sheets and deck-box outlines, 2026-09-28).
     "paper": Preset(force=10, speed=5, depth=1, passes=1),
@@ -91,6 +91,15 @@ BUILT_IN = {
     # a slight tug to come free: 7 is near the least that cuts. Proof cuts trace a square (no X) at
     # this same blade, so a sheet's proof shows whether the film peels and leaves the backing whole.
     "foil": Preset(force=7, speed=13, depth=2, passes=1, proof_at_job_blade=True, proof_cross=False),
+    # The paper deck box (deckbox.py), laminated: Epson Premium Glossy 220 gsm in an 80 µm pouch. Force
+    # 33, speed 4, depth 6 cut it through in 3 passes (2026-10-26); at force 20, depths 7, 8 and 9
+    # all stopped equally short, so the force limits it. Tatyova's box held on after 3 passes and was
+    # torn out (2026-11-11), so it makes 4. Another paper or pouch gets a blade worked out from this
+    # one (deckbox.laminated_blade), so a change saved here moves those too.
+    "box": Preset(force=33, speed=4, depth=6, passes=4),
+    # A deck box's window, cut from the bare 220 gsm print before laminating: the box's force and
+    # speed at half its depth, 2 passes, cut Tatyova's window out clean (2026-11-11).
+    "window": Preset(force=33, speed=4, depth=3, passes=2),
 }
 
 # What the operator can change in a preset (cutmenu.edit_blade, `mtg-proxy blade`), each in the Alpha's
@@ -195,8 +204,17 @@ def blade_changes(name: str) -> str | None:
 
 # The sheet's paper (run.json) -> its preset when --preset isn't given.
 PRESET_FOR_PAPER = {"holo": "foil"}
-# Each preset's paper as the operator calls the sheet: "Cut a laminated 3x3", the job's headline.
+# Each preset's paper as the operator calls the sheet: "Cut a laminated 3x3", the job's headline. The
+# deck box's presets cut no 3x3, so the 3x3's paper question leaves them out.
 PAPER_WORDS = {"laminate": "laminated", "foil": "foil", "paper": "plain paper"}
+# What each preset cuts, for the blade settings menu.
+PRESET_WORDS = {
+    "laminate": "laminated proxy sheets",
+    "paper": "plain paper",
+    "foil": "holographic sticker paper",
+    "box": "the laminated deck box",
+    "window": "a deck box's window, bare 220 gsm",
+}
 
 
 def sheet_name(preset: str) -> str:
@@ -217,7 +235,7 @@ def preset_for(paper: str | None) -> str:
 # 1.1 mm right or left and 1.7 mm up or down of this, their squares' middles read ink where it looks
 # first (cameo.driver.check_placement: 2.5 mm either way). Sheets printed from the Mac (until
 # 2026-10-26) lay at the grid's corner, 5 mm off this: the hunt finds those. Plain paper
-# (--preset paper) lies on the grid's corner. The deck box passes its own (formeriet job.ts).
+# (--preset paper) lies on the grid's corner. A deck box's pouch lies elsewhere (deckbox.paper_at).
 LAMINATED_AT = (5.0, -1.75)
 # Where an unlaminated foil sheet is laid: 2.5 mm right of the grid's corner. On the corner itself the
 # 3x3's left marks, 3.5 mm in, leave the blank-paper readings outside them at the sensor's reach
@@ -227,10 +245,10 @@ LAMINATED_AT = (5.0, -1.75)
 FOIL_AT = (2.5, 0.0)
 
 # The blade for an SVG's scored lines (cameo.geometry.SCORE): one pass before the cut, meant to mark
-# a laminated sheet's top film along each fold and leave the sheet whole. A guess, untested on the
-# machine: Jonas's 220 gsm deck box in an 80 µm pouch cuts through at force 33, depth 6, 3 passes,
-# and at force 20 even depth 9 stopped short in 3, so one pass at 15 should stay well inside it.
-# The speed is the cut's unless --score-speed says otherwise.
+# a laminated sheet's top film along each fold and leave the sheet whole. On the 220 gsm deck box in
+# an 80 µm pouch, force 15 and depth 3 cut the fold dashes through the top film and left the sheet
+# whole (Orah and Rocco, 2026-10-26; the deck box scores at speed 10, deckbox.SCORE_SPEED). The
+# speed is the cut's unless --score-speed says otherwise.
 SCORE_FORCE = 15
 SCORE_DEPTH = 3
 
