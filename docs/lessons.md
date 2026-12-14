@@ -101,6 +101,43 @@ mark against what its own sheet reads beside it, and hold the check after a fit 
 the search used to find the marks: a check stricter than the search refuses fits the search got
 right. A fallback added to one sensor path belongs on the other too.
 
+## 2026-12-14: a laminated deck box failed registration eight times, the check refusing right fits
+
+Kelsien's deck box failed registration eight times between 14:10 and 14:46, at a different mark
+each time, and cut on the ninth try. Arahbo, Yuma and Anti-Venom, printed the same night and
+laminated the same way, cut on the same code (ccd425a) and the same blade just before it. Anti-Venom
+had failed the same way at 12:30.
+
+The session logs in output/cut (`quiet`, `check`, `sensor_fit`) show the sheet changed, not the code.
+On the four sheets that cut, blank paper read in a steady band per corner (418-613). On Kelsien the
+same corner read anything from 217 to 616 from one load to the next, with ink moving the same way:
+the bottom-left read paper at 217-259 and legs at 28-52 on one load; the top-left read paper clipped
+at 614-616 and the square at 335 on another. A glossy film that tilts the sensor's light toward or
+away from it does that, and the patches move with every reload. The room light was ruled out on
+2026-12-13. Not confirmed: whether Kelsien's laminate bowed or lay wavy.
+
+Four of the eight failures, and Anti-Venom's at 12:30, were `check_marks` refusing a fit the survey
+got right: 286.86-286.93 x 200.24-200.42 mm, against 286.93 x 200.40 on the try that cut, with ink at
+the refused mark 2.6-9 times darker than the paper beside it (1.8 where that paper clipped at 616).
+The check judges each blank-paper point against one `quiet` reading taken a few millimetres away
+before the survey and wants at least 0.75 of it. One quiet point on a bright patch (496 above the
+top-left square, the paper round the square 327-387) failed the sheet. Where the quiet point read
+under `A2_PAPER_MIN` (300), the check swapped in `A2_PAPER` (550), measured on one sheet on
+2026-11-11, so paper at 188-259 beside legs at 27-52 read as ink. The try that cut passed with
+top-left paper just as dim, 4 levels over the line. Of the other four failures, the top-right L
+wasn't found twice and a fit came out 0.80° off square once (Kelsien's top-right legs read 0.53-0.70
+of their paper, the faint top-right marks of 2026-12-13), and once the placement search found no
+square.
+
+The lesson: "A threshold measured on one sheet belongs to that sheet" went into the ink side of the
+check on 2026-12-13 and left the paper side holding one reading and one constant, so a right fit
+passed or failed on where a bright patch fell. A check of a fitted frame should test what a wrong
+frame would change: on the same load, ink at the fitted ink points clearly darker than the paper
+points round the same mark. A sensor near its ceiling (616) also understates contrast; a clipped
+reading means at least that much.
+
+What changed: nothing yet.
+
 ## 2026-12-14: the deck box's cuts moved here from the workbench
 
 Until now the paper deck box workbench (formeriet) drove the Cameo through `cut-proxies`: it kept
