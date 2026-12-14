@@ -99,7 +99,12 @@ levels were measured on one laminated sheet (2026-11-11), and two later sheets w
 fainter failed ten times in a row although the sensor was over every mark (2026-12-13). Judge a
 mark against what its own sheet reads beside it, and hold the check after a fit to the same standard
 the search used to find the marks: a check stricter than the search refuses fits the search got
-right. A fallback added to one sensor path belongs on the other too.
+right. A fallback added to one sensor path belongs on the other too. A reading a few millimetres away
+isn't the paper beside the mark either: on laminated film the paper 3 mm above the square read up to
+1.8 times the paper 1.25 mm from it, and the square measured against the farther one came out 0.26-0.45
+mm off (2026-12-14). And one reading can't tell apart two causes that dim the paper alike, a dim patch
+and a corner lifting off the mat: a stop built on it stops good sheets, so leave the decision to the
+readings that can tell, the marks against their own paper.
 
 ## 2026-12-14: a laminated deck box failed registration eight times, the check refusing right fits
 
@@ -114,8 +119,10 @@ same corner read anything from 217 to 616 from one load to the next, with ink mo
 the bottom-left read paper at 217-259 and legs at 28-52 on one load; the top-left read paper clipped
 at 614-616 and the square at 335 on another. A glossy film that tilts the sensor's light toward or
 away from it does that, and the patches move with every reload. The room light was ruled out on
-2026-12-13, and Jonas presses every sheet onto the mat hard with a cloth-wrapped scraper, so a sheet
-lifting or bowing off the mat is unlikely. What makes the brightness move is not known.
+2026-12-13. Jonas presses every sheet onto the mat hard with a cloth-wrapped scraper and sees no
+lifting, but a mat losing its tack could let a sheet lift by less than the eye can see, which would dim
+the paper and blur the marks' edges, unevenly across a few millimetres. What makes the brightness move
+is not known, and the registration shouldn't depend on either answer.
 
 Four of the eight failures, and Anti-Venom's at 12:30, were `check_marks` refusing a fit the survey
 got right: 286.86-286.93 x 200.24-200.42 mm, against 286.93 x 200.40 on the try that cut, with ink at
@@ -187,12 +194,90 @@ try, and the level leg at 8.21 instead of the paper's edge at 3.52. With those, 
 logged leg searches the replay can cover, the new code puts each leg within 0.03 mm of where the old
 one did (95th percentile; median 0.002). Each leg costs two more readings, 8 on a sheet, about 1.5 s.
 
-Still the same flaw, not changed: the survey's square is measured halfway from A2_INK to the quiet
-point (the six fits above), the search's first reading and its give-up after eight readings with
-none paper are judged against the quiet point too, and the flatness check before the survey compares
-each quiet point with one reading mid-top. The square's fix can't be replayed from the logs, which
-hold no readings inside its edges at the points a new cut would halve to; it wants a run on the
-Cameo with a patchy laminated sheet.
+The rest of the flaw went the same day. The survey still measured the square halfway from A2_INK to
+the quiet point (the six fits above); the search judged its first reading against the quiet point and
+gave up after eight readings with none above halfway to it; the flatness check before the survey
+stopped the run where a quiet point read under half the top margin's paper, or that paper under 300;
+and before all of it, the placement took any reading under 300 (A2_PAPER_MIN) for no paper at all and
+judged the square's middle against 550 (A2_PAPER) instead. The flatness check had already stopped fine
+sheets: one laminated 3x3 twice on 2026-12-13 (21:30, 21:31) as "too dark to tell from ink", its top
+margin at 279 and 287 with the quiet points at 1.25-1.87 times that, and it cut on the next load; and
+Raggadragga's top-right at 14:51 the same day, its quiet point at 0.48 of the top margin, which cut two
+loads later at 0.58.
+
+What changed: on a2 nothing read before the survey judges a mark, and no reading is judged against a
+fixed level. The square (`survey.own_square_side`) reads the paper 6 mm past its far edge (blank on
+every sheet), which says whether the first reading stands out at all and gives a rough far edge; then
+its ink 1.25 mm inside each edge and the paper 1.25 mm past it, the near edge where the square's size
+puts it. Paper's level runs in a line between the two paper readings, the ink is the same share of it,
+and each edge lies where the readings cross halfway between them, so a slope across the square moves
+neither edge. Paper past the near edge under 0.55 of the far side's (the pouch's band) leaves the near
+edge to the size. A leg reads its paper 1.25 mm either side (1.75 before; on the 3x3 that reading lay
+1.25 mm from the quiet point inside the L), follows a line between the two the same way, and is read
+again about its middle where the darkest reading lay off it. The search (`own_search`) measures a
+reading once it reads under 0.75 of the palest reading within 1.75 mm and no darker reading lies a step
+either side, and runs its whole reach, at most 29 readings, 6 s. On a2 the flatness readings stop the run
+only where the sensor gives no reading: one reading can't tell a lifted corner from a dim patch, and
+the marks are judged against their own paper after it. The placement takes any reading as the paper's
+level; 550 stands in only where none answered. A2_INK stays for one thing, the halfway at which the
+placement pins the square's edges to place the survey's first looks: whenever it runs, that halfway
+lies between the square's ink and the paper beside it, and taken as a share of the paper instead it
+moved 6 of the 232 logged placements by a halving step, and 4 of the 5 that went on to a survey further
+from where the survey found the square. A sheet takes about 20 more readings, some 5 s: 74-86 in the simulator, against 53-61.
+
+The replay. A harness answering each reading from what the load logged reproduces all 182 logged a2
+fits exactly on the code that ran. The new code reads mostly where the logs have nothing (the square's
+ink and paper either side of each edge, the paper past it), so each row the survey read across a mark
+was fitted with the sensor's own model of it (paper in a line, ink a share of it, a Gaussian spot),
+every reading of that load on or near the row going in, and both codes were run on those profiles. The
+code that ran reproduces its own fits there to 0.017 mm (median; 90th percentile 0.043). On the 133 runs
+that cut, the new code moves the fit's mark corners by 0.027 mm (median; 90th percentile 0.081), each
+leg by 0.007 (95th percentile 0.024) and the square by 0.012 (95th percentile 0.072). Where the square
+moves, the logs alone say why: where the old cut sat in each of its edges' own contrast (against the
+square's middle and the paper the check read 1.25 mm past that edge), and whether the old survey fell
+back on the square's size, predict the old square's error, and the new code's move undoes it
+(correlation -0.94 across, -0.82 down, over 179 runs; 0.012 mm left, median, 0.043 at the 90th
+percentile). The six fits, width before and after against the next try:
+
+| try | width before | after | next try |
+| --- | --- | --- | --- |
+| bun-ball 13:23 | 202.56 | 202.96 | 203.00 |
+| bun-ball 13:43 | 202.66 | 202.92 | 203.02 |
+| bun-ball 14:01 | 202.80 | 202.84 (202.97 by the logs' own prediction) | 203.01 |
+| swamps 10:41 | 202.66 | 202.94 (203.07 by the prediction) | 203.04 |
+| Thomil 20:14 | 202.59 | 202.93 | 202.88 |
+| Thomil swaps 09:13 | 202.93 | 203.00, its height 279.31 to 279.74 | 203.27, height 279.51 |
+
+For bun-ball 14:01, swamps 10:41 and Thomil swaps 09:13 the fitted profiles reproduce the old fit
+only to 0.19-0.30 mm (their square's paper doesn't run in a line), so those three are estimates, and
+Thomil swaps 09:13 isn't settled. Two more fits of the same kind cut: swamps 10:49 on 2026-11-25
+(202.71 mm wide, the sheet's other tries 203.01-203.07) and Thomil 20:10 on 11-24 (202.61, its other
+cuts 202.87-202.98), 0.3 mm narrow at the left edge; the new code fits them 203.02 and 202.93. Two
+laminated 3x3 tries that cut on 2026-12-13 move 0.15-0.17 mm (21:18, 21:28: a faint square on a steep
+slope), where the profiles reproduce the old fit only to 0.14 mm: unsettled too. Replayed on all 232
+logged a2 placements, the new rules locate the square as the run did in all but one: vadrik-swaps 10:38
+on 12-02, stopped as lifting with the square's middle and the paper beside it both at about 195, would
+hunt instead, on readings the log doesn't have.
+
+In the simulator (`tests/test_cameo_register_a2.py`, the whole registration through `driver.cut`, and
+the sheet in `tests/a2_sheet.py`), the fit lands within 0.1 mm of the marks and passes the check on
+both sheets with each corner x0.4 to x1.5 as bright and clipped at 616, a slope of 30-50 % over 10 mm
+across every mark, the spot 1.5 times as wide, evenly or rising across a few millimetres, and the quiet
+point on a patch brighter or dimmer than its mark, alone and together: 0.005-0.052 mm, and 0.09 where a
+x1.5 patch clips the paper on one side of the square only. The code before this change stopped on six
+of those 13 conditions on each sheet (as a sheet lifting off the mat, as paper too dark, or as a mark
+it couldn't find), fitted the deck box's square 0.63 mm off with the quiet point bright and passed it,
+and came within 0.07-0.11 mm under a slope. Frames 1 and 2 mm off, on the pouch's band, on the paper's
+edge or the sealed border, and the square on a card's print are refused under every condition
+(`tests/test_cameo_check_a2.py`).
+
+Limits, pinned in tests: a faint leg (0.7 of its paper at its darkest) seen through a spot a quarter
+wider, or on a patch past the ADC's top, no longer stands out, and the survey says it can't find the
+mark; patches past about x2 do the same to black legs. On the 3x3 the check's paper point inside each
+L lies 0.5 mm from the quiet point, and a patch there under 0.55 of the paper outside the L fails the
+check on a right fit. Where one L's paper points span 0.56-1.0 of each other (beyond the 0.63-1.0 of the
+sheets that cut), the check can pass that L a millimetre off, judging its leg's ink against the
+palest of them, and the other L refuses the frame. Not yet run on the Cameo.
 
 ## 2026-12-14: the deck box's cuts moved here from the workbench
 
