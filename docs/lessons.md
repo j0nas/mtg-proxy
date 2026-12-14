@@ -114,7 +114,8 @@ same corner read anything from 217 to 616 from one load to the next, with ink mo
 the bottom-left read paper at 217-259 and legs at 28-52 on one load; the top-left read paper clipped
 at 614-616 and the square at 335 on another. A glossy film that tilts the sensor's light toward or
 away from it does that, and the patches move with every reload. The room light was ruled out on
-2026-12-13. Not confirmed: whether Kelsien's laminate bowed or lay wavy.
+2026-12-13, and Jonas presses every sheet onto the mat hard with a cloth-wrapped scraper, so a sheet
+lifting or bowing off the mat is unlikely. What makes the brightness move is not known.
 
 Four of the eight failures, and Anti-Venom's at 12:30, were `check_marks` refusing a fit the survey
 got right: 286.86-286.93 x 200.24-200.42 mm, against 286.93 x 200.40 on the try that cut, with ink at
