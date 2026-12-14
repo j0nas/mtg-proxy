@@ -681,7 +681,14 @@ too far out and a sheet miscut with every check green. A scan over 16 s is logge
 Every cut registers with the debug sensor (`--register sensor`, the default since 2026-11-11);
 `--register scan` keeps the Cameo's own scan as the fallback, and `--no-check` uses it too. After the placement and flatness check it finds every mark (`survey.py` in a2 mode, about
 46 readings, 12 s), fits the page to them, refuses a fit that isn't square or whose marks are not as
-far apart as printed, and reads every mark again through the fit. No TB123 runs; the cut goes through
+far apart as printed, and reads every mark again through the fit. That second look judges each mark
+against blank paper read round that same mark on the same load (`driver.check_a2`): the palest of its
+paper points is its paper, each paper point must read at least 0.55 of it, and its ink under half of
+it, or, for a faint mark, under 0.75 of the paper right beside it on every side. A laminated sheet's
+brightness moves by half from patch to patch and with every reload, so a level read anywhere else
+refused right fits about half the time (2026-12-14, `docs/lessons.md`). Simulated, it refuses a frame
+a millimetre or more off the marks however patchy the sheet, or on the pouch's band or the paper's
+edge, and passes one half a millimetre off, as the earlier rule did (`tests/test_cameo_check_a2.py`). No TB123 runs; the cut goes through
 the fit in the mat's own frame, with the cut offset added. On the test sheet it is ready to cut 30 s
 after connecting, and the fitted frame repeats to 0.01 mm. It stops, with nothing cut, on firmware
 other than V1.04 and where a mark can't be found. The test sheet's gauges cut true with it on

@@ -137,7 +137,38 @@ frame would change: on the same load, ink at the fitted ink points clearly darke
 points round the same mark. A sensor near its ceiling (616) also understates contrast; a clipped
 reading means at least that much.
 
-What changed: nothing yet.
+What changed: on a2, `check_marks` hands over to `driver.check_a2`, which judges each mark against
+blank paper read round that same mark on the same load. It reads a mark's paper points first, and the
+palest of them is that mark's paper. Each paper point must read at least 0.55 of it
+(`sensing.A2_CHECK_PAPER`), and the ink under half of it; a mark that reads between passes as faint
+when its darkest reading is under 0.75 of the paper right beside it on every side (a leg's sides
+1.25 mm off, or the square's four paper points), each of those reading as paper. Across the right
+fits in the logs, the darkest ink came to at most 0.65 of its mark's paper and every paper point to
+at least 0.63 of it. The quiet point, the 550 fallback and the rule that ink counts only where the
+quiet point read as paper are gone from this check: where the paper round a mark reads like its ink,
+no ink reading passes against it, which is what that rule was for. A clipped paper reading only makes
+the contrast look smaller, so a pass computed with it stands. The TB63 check after a scan is
+unchanged: its thresholds are absolute (ink 250-255 against paper up to 245) and it never used the
+a2 quiet point, so there was nothing of this to carry over.
+
+Replayed through both rules, the 182 logged a2 checks from 2026-11-11 to 12-14 (the old rule's
+replay agrees with the logged verdict on all 168 it can judge): the 134 that cut pass under both,
+and the five right fits refused on 2026-12-14 pass under the new one. On Kelsien's 14:27 try the
+top-right upright leg would now take nudges and sides that weren't read then; estimated from the
+survey's readings across that leg on the same load, it passes as faint (257 against 456 and 387).
+Twenty more fits the old rule refused pass under the new one, and six of those were off: they came
+out 0.26-0.45 mm narrower than the next try (bun-ball 13:23, 13:43 and 14:01 on 2026-11-29, swamps
+10:41 on 11-25, Thomil 20:14 on 11-24, Thomil swaps 09:13 on 12-02). In each, the square's blank
+paper read 0.56-0.83 of the quiet point above it, and the survey, which pins the square's edges
+halfway between 100 and that quiet point, put an edge too far out: on bun-ball 13:23 the first reading
+past the square's right edge read 339 against ink at 82 and paper at 404-433, exactly the survey's
+halfway to the quiet point's 578, so it counted as ink and the edge went there. The old check refused these for the
+same dim paper, by accident; no reading the check takes resolves 0.4 mm. The other fourteen read the
+same width as their next try. In the simulator (`tests/test_cameo_check_a2.py`, a sheet read through
+a spot fitted to the test sheet's profiles) the new rule refuses every frame a millimetre or more
+off with each corner anywhere from x0.4 to x1.5 as bright (from 0.75 mm on an even sheet), and
+frames on the pouch's band or the paper's edge, as the old rule does; both pass a frame half a
+millimetre off.
 
 ## 2026-12-14: the deck box's cuts moved here from the workbench
 

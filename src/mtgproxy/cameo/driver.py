@@ -974,7 +974,9 @@ def check_marks(
     as paper before the scan (``flat``): where paper reads like ink, so does every spot, and an ink
     reading proves nothing. Every leg also has blank paper read either side of it
     (``sensing.leg_paper_offset``). The readings are TB63's (``scale``) after the scan's frame, or
-    ``reading.DebugSensor``'s a2 through a fit (``sensor_registered``)."""
+    ``reading.DebugSensor``'s a2 through a fit (``sensor_registered``), which ``check_a2`` judges."""
+    if scale is sensing.A2_SCALE:
+        return check_a2(s, frame, log, checks, seen)
     failed = []
     local: dict[str, int] = {}  # the paper read beside each mark here, when ``flat`` has none on this scale
 
@@ -1039,6 +1041,101 @@ def check_marks(
                 else f"{level} ({'ink' if seen_as else 'paper' if seen_as is False else 'between'})"
             )
             failed.append(f"{c.mark}, {c.what}: read {got} where {want} should be")
+    return failed
+
+
+def check_a2(
+    s: Session,
+    frame: Frame,
+    log: SessionLog,
+    checks: list[sensing.Check] | None = None,
+    seen: dict[tuple[str, str], int | None] | None = None,
+) -> list[str]:
+    """``check_marks`` on the debug sensor (a2) through a fit: each mark judged against blank paper
+    read round that same mark, on this load, and nothing read anywhere else. Mark by mark, its paper
+    points first: the palest of them is the mark's paper (``sensing.check_paper``), and each must read
+    at least A2_CHECK_PAPER of it. Then its ink: the square's middle and each leg's centre line, NUDGE
+    either side when not ink, pass under half that paper (``sensing.check_ink``). One that doesn't
+    still passes as a faint mark when its darkest reading is under A2_FAINT of the paper right beside
+    it on every side (``sensing.faint``): a leg's SIDE mm either side, read now, or the square's four
+    paper points. Grouping the readings by mark also takes the head past each mark once.
+
+    Until 2026-12-14 the paper was the quiet point read a few millimetres away before the survey, or
+    A2_PAPER where that read under A2_PAPER_MIN, and ink counted only where that point read as paper
+    (``Flatness.paper_beside``). On a laminated sheet whose brightness moves by half from patch to
+    patch that refused right fits about half the time. The same-load contrast also does what the
+    quiet point's test did: where the paper round a mark reads like its ink, no mark reads ink against
+    it, and that rule is gone from this path."""
+    sensor = s.sensor
+    assert sensor is not None
+
+    def read(c: sensing.Check) -> int | None:
+        return sensor.sense(*sensing.registered(frame, c))[0]
+
+    todo = sensing.checks(frame) if checks is None else checks
+    failed = []
+
+    def record(c: sensing.Check, level: int | None, ok: bool, paper: int | None, nudged=(), sides=()) -> None:
+        if seen is not None:
+            seen[(c.mark, c.what)] = level
+        log(
+            "check",
+            mark=c.mark,
+            what=c.what,
+            x=c.x,
+            y=c.y,
+            ink=c.ink,
+            level=level,
+            nudged=list(nudged),
+            sides=list(sides),
+            ok=ok,
+            paper=paper,
+        )
+
+    for mark in dict.fromkeys(c.mark for c in todo):
+        here = [c for c in todo if c.mark == mark]
+        papers = [(c, read(c)) for c in here if not c.ink]
+        paper = sensing.check_paper([level for _, level in papers])
+        against = (
+            "no paper read by the mark" if paper is None else f"the palest paper by the mark read {paper}"
+        )
+        for c, level in papers:
+            ok = sensing.check_blank(level, paper)
+            record(c, level, ok, paper)
+            if not ok:
+                got = "nothing" if level is None else str(level)
+                failed.append(f"{c.mark}, {c.what}: read {got} where paper should be ({against})")
+        for c in here:
+            if not c.ink:
+                continue
+            level = read(c)
+            ok, nudged, sides = sensing.check_ink(level, paper), [], []
+            if not ok and c.nudge:
+                for k in (-1, 1):
+                    nl = read(c.nudged(k * sensing.NUDGE))
+                    nudged.append(nl)
+                    if sensing.check_ink(nl, paper):
+                        ok = True
+                        break
+            if not ok:
+                got = [v for v in (level, *nudged) if v is not None]
+                peak = min(got) if got else None
+                if c.line:
+                    sides = [read(c.nudged(k * sensing.SIDE)) for k in (-1, 1)]
+                beside = sides if c.line else [v for _, v in papers]
+                ok = sensing.faint(peak, beside, paper)
+                if ok:
+                    log.note(
+                        f"check: {c.mark}, {c.what} reads faint ({peak}) against paper at "
+                        f"{'/'.join(str(v) for v in beside)}"
+                    )
+                else:
+                    near = "/".join("nothing" if v is None else str(v) for v in beside) or "nothing"
+                    failed.append(
+                        f"{c.mark}, {c.what}: read {'nothing' if peak is None else peak} where ink should be "
+                        f"({against}, beside it {near})"
+                    )
+            record(c, level, ok, paper, nudged=nudged, sides=sides)
     return failed
 
 

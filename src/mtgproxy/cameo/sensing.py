@@ -16,7 +16,9 @@ frame put it, within 0.25 mm, and a 1 mm leg read 255 across its middle 0.5-0.75
 not to): ink in the middle of the square and on each L leg's centre line, paper just outside the
 square. A frame off by about half a millimetre or more fails it. A leg needs no paper reading: it
 is 1 mm wide, so its centre reads paper once the frame is off by about 0.4 mm across it, and
-nothing else printed comes within 3 mm of it. The 5 mm square needs its four.
+nothing else printed comes within 3 mm of it. The 5 mm square needs its four. On the debug sensor
+(a2), after the sensor's own fit, the same points are judged mark by mark against the paper read
+round that mark on the same load (``check_paper``, ``driver.check_a2``).
 
 ``quiet`` is blank paper beside each mark, read before the scan where the placement found the
 sheet: it must read as paper, or the sheet lifts off the mat at that corner and an ink reading
@@ -133,8 +135,11 @@ class Tb63:
 # the light level in ``reading`` (2026-11-11, output/cut/a2-test3, a2-test4, g9-scale): blank paper
 # 545-615, black ink and the 1 mm legs 65-160, the bare mat beside the pouch about 140, the pouch's
 # border above the paper 616 (saturated), the ADC's top near 616. An edge goes from paper to ink in
-# about a millimetre.
-A2_PAPER = 550  # what paper reads when none was read beside the mark
+# about a millimetre. Those levels belong to that sheet: on laminated sheets brightness moves by about
+# half from patch to patch, ink with it, and the patches move with every reload (2026-12-14: one corner's
+# blank paper read 217-259 on one load and 616 on another). So the check after a fit judges every mark
+# against paper read round that same mark on the same load (``check_paper``), never these constants.
+A2_PAPER = 550  # what paper reads when none was read beside the mark (the placement and the survey)
 A2_INK = 100  # what black ink reads: the square's and legs' own level, for the halfway to an edge
 A2_PAPER_MIN = 300  # a reading below this isn't blank paper: ink reads under 160 and the mat 140
 A2_INK_FRACTION = 0.5  # ink: under this fraction of the paper read beside it (ink reads under 0.3 of it)
@@ -146,9 +151,46 @@ A2_PAPER_FRACTION = 0.75  # paper: at least this fraction of the reference (blan
 # at 316-450 (0.55-0.7 of it), and the square at 132-224, where the 17 sheets before read the legs at
 # 104-149 and the square at 68-107; the bottom-left L read as dark as ever. The legs never reach halfway
 # to full ink, so the survey pins a faint leg's edges halfway between its own darkest reading and the
-# paper (``survey.line``), and the check passes a leg whose darkest reading is under A2_FAINT of the
-# paper SIDE mm off it on both sides (``faint_line``). Those legs read 0.63-0.67 of that paper.
+# paper (``survey.line``), and the check passes a mark whose darkest reading is under A2_FAINT of the
+# paper right beside it on every side (``faint``). Those legs read 0.63-0.67 of that paper.
 A2_FAINT = 0.75
+# The check after a fit on a2 (``driver.check_marks``): every mark against the palest of the blank-paper
+# points read round it on the same load (``check_paper``). Over the 139 right fits in output/cut to
+# 2026-12-14 (134 that cut, and 5 the earlier rule refused: Kelsien's and Anti-Venom's deck boxes), each
+# mark's darkest ink reading came to at most 0.65 of that paper, each of its blank-paper points to at
+# least 0.63 of it, and each faint leg to at most 0.67 of the paper 1.25 mm either side of it.
+A2_CHECK_PAPER = 0.55  # blank paper: at least this share of the palest paper round its mark
+
+
+def check_paper(levels: list[int | None]) -> int | None:
+    """The paper a mark's readings are judged against, on a2: the palest of its blank-paper points,
+    read on the same load (None: none answered). Near the ADC's top (616) a reading clips, so the
+    paper is at least that: every threshold below is then a share of too little, and a pass stands."""
+    return max((v for v in levels if v is not None), default=None)
+
+
+def check_ink(level: int | None, paper: int | None) -> bool:
+    """Ink on a2: under A2_INK_FRACTION of the mark's paper (``check_paper``)."""
+    return level is not None and paper is not None and level < A2_INK_FRACTION * paper
+
+
+def check_blank(level: int | None, paper: int | None) -> bool:
+    """Blank paper on a2: at least A2_CHECK_PAPER of the mark's paper. Ink, the pouch's band past
+    the paper's edge (about 140) and the paper's edge itself read well under it."""
+    return level is not None and paper is not None and level >= A2_CHECK_PAPER * paper
+
+
+def faint(peak: int | None, beside: list[int | None], paper: int | None) -> bool:
+    """A faint mark on a2: its darkest reading ``peak`` is under A2_FAINT of the blank paper right
+    beside it on every side (``beside``: a leg's SIDE mm either side, or the square's four paper
+    points), each of which reads as paper (``check_blank``). A frame off by about 0.75 mm or more
+    puts one of those points on the mark's own ink, and the paper round the pouch's band or a card's
+    print never reads as paper."""
+    return (
+        peak is not None
+        and bool(beside)
+        and all(check_blank(v, paper) and v is not None and peak < A2_FAINT * v for v in beside)
+    )
 
 
 class A2:
@@ -184,12 +226,6 @@ class A2:
 
     def inkiest(self, levels: list[int]) -> int:
         return min(levels)
-
-    def faint_line(self, peak: int, side: int | None, paper: int | None) -> bool:
-        """Blank paper ``side`` reads as blank (not the mat, not ink) and ``peak`` is under A2_FAINT
-        of it: judged against the paper right beside the leg, since that paper reads low where the
-        legs read faint (316-339 against 400-590 elsewhere on 2026-12-13)."""
-        return side is not None and self.blank(side) and peak < A2_FAINT * side
 
     def lifted(self, level: int | None, reference: int | None) -> bool:
         if level is None:
