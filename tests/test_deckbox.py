@@ -57,11 +57,16 @@ def add_args(files, *more: str) -> list[str]:
 
 
 # --- the blade ------------------------------------------------------------------------------
+def blade(b: deckbox.Blade) -> tuple[int, int, int, int]:
+    return b.preset.force, b.preset.speed, b.preset.depth, b.preset.passes
+
+
 def test_the_stock_the_box_blade_was_found_on_gets_the_box_presets_own():
     b = deckbox.laminated_blade(deckbox.BOX_STOCK)
-    assert (b.force, b.speed, b.depth, b.passes) == (33, 4, 6, 4) and b.measured and not b.beyond
+    assert b.preset == cutting.presets()["box"] and b.measured and not b.beyond
     assert b.sandwich == pytest.approx(0.393, abs=0.005)
-    assert cutting.BUILT_IN["box"] == cutting.Preset(33, 4, 6, 4)
+    score = cutting.Score(force=15, speed=10, depth=3)  # Orah's and Rocco's folds, 2026-10-26
+    assert cutting.BUILT_IN["box"] == cutting.Preset(33, 4, 6, 4, score=score)
     assert deckbox.blade_notes(b) == []
 
 
@@ -69,33 +74,50 @@ def test_a_125_um_pouch_gets_a_depth_step_and_a_fifth_pass_and_is_past_what_the_
     stock = deckbox.Laminated(220, 125)
     assert deckbox.sandwich_mm(stock) == pytest.approx(0.483, abs=0.005)
     b = deckbox.laminated_blade(stock)
-    assert (b.force, b.speed, b.depth, b.passes) == (33, 4, 7, 5)
+    assert blade(b) == (33, 4, 7, 5) and b.preset.score == cutting.BUILT_IN["box"].score
     assert not b.measured and b.beyond  # 2026-11-01: six passes at force 33 left its bottom film whole
     assert "past what the AutoBlade cuts through" in deckbox.blade_notes(b)[0]
 
 
 def test_a_thinner_sandwich_keeps_four_passes_at_a_shallower_depth_and_says_it_is_worked_out():
     b = deckbox.laminated_blade(deckbox.Laminated(135, 80))
-    assert (b.depth, b.passes, b.beyond) == (5, 4, False)
-    assert "worked out from 220 gsm in 80 µm and has never cut" in deckbox.blade_notes(b)[0]
+    assert (b.preset.depth, b.preset.passes, b.beyond) == (5, 4, False)
+    assert deckbox.blade_notes(b)[0].startswith(
+        "force 33 · speed 4 · depth 5 · 4 passes for a 0.30 mm sandwich is worked out from 220 gsm in 80 µm "
+        "and has never cut"
+    )
 
 
 def test_a_saved_box_blade_moves_the_worked_out_blades_with_it():
     cutting.save_blade("box", depth=7, force=32)
-    b = deckbox.laminated_blade(deckbox.BOX_STOCK)
-    assert (b.force, b.depth, b.passes) == (32, 7, 4)
-    b = deckbox.laminated_blade(deckbox.Laminated(220, 125))
-    assert (b.force, b.depth, b.passes) == (32, 8, 5)
+    assert blade(deckbox.laminated_blade(deckbox.BOX_STOCK)) == (32, 4, 7, 4)
+    assert blade(deckbox.laminated_blade(deckbox.Laminated(220, 125))) == (32, 4, 8, 5)
 
 
-def test_the_window_cuts_on_its_stock():
+def test_each_window_stock_cuts_with_a_preset_of_its_own():
     assert cutting.BUILT_IN["window"] == cutting.Preset(33, 4, 3, 2)  # cut Tatyova's window clean
-    assert deckbox.window_blade("220") == ("window", {})
-    assert deckbox.window_blade("paper") == ("paper", {})
-    assert deckbox.window_blade("cardstock") == ("paper", {"force": 20, "depth": 3, "passes": 2})
+    # The cardstock window: the paper preset's speed, deeper and firmer, two passes; never cut.
+    assert cutting.BUILT_IN["window-cardstock"] == cutting.Preset(20, 5, 3, 2)
+    assert deckbox.WINDOW_STOCKS == {"220": "window", "cardstock": "window-cardstock", "paper": "paper"}
     assert deckbox.window_line("220") == "force 33 · speed 4 · depth 3 · 2 passes, the window blade"
-    assert deckbox.window_line("cardstock") == "force 20 · speed 5 · depth 3 · 2 passes"
+    assert (
+        deckbox.window_line("cardstock")
+        == "force 20 · speed 5 · depth 3 · 2 passes, the window-cardstock blade"
+    )
     assert deckbox.WINDOW_STOCK_FOR == {"premium": "220", "glossy": "cardstock", "plain": "paper"}
+    assert deckbox.STOCK_WORDS == {
+        "220": "220 gsm Premium Glossy", "cardstock": "cardstock or glossy photo paper", "paper": "plain paper",
+    }  # fmt: skip
+    assert "untested" in cutting.PRESET_WORDS["window-cardstock"]
+
+
+def test_a_saved_cardstock_window_blade_reaches_the_window_cut(files, monkeypatch):
+    hand_over(files, paper="glossy")
+    cutting.save_blade("window-cardstock", force=22)
+    (o,), result = cut(monkeypatch, "anti-venom", "--window")
+    assert (o.force, o.speed, o.depth, o.passes, o.paper) == (22, 5, 3, 2, "window-cardstock")
+    assert cutting.presets()["paper"] == cutting.BUILT_IN["paper"]  # and the plain paper preset is its own
+    assert "is a guess that hasn't cut a window" in result.output
 
 
 def test_a_laminated_box_is_expected_where_the_cut_logs_found_them():
@@ -103,11 +125,12 @@ def test_a_laminated_box_is_expected_where_the_cut_logs_found_them():
     # margin 3 (output/cut, 2026-10-26 to 28): each within 1.6 mm of where the cut reads first.
     laid = [(6.0, 2.5), (4.48, 3.23), (6.0, 3.5), (5.27, 1.2), (6.0, 3.0), (6.0, 2.5), (4.48, 2.14),
             (6.7, 1.52), (6.23, 2.92)]  # fmt: skip
-    right, down = deckbox.paper_at()
-    assert (right, down) == (5.5, 2.75)
+    right, down = cutting.pouch_at()
+    assert (right, down) == (5.5, 2.75) and cutting.POUCH_MARGIN == 3
     assert all(abs(x - right) <= 1.6 and abs(y - down) <= 1.6 for x, y in laid)
-    assert deckbox.paper_at(2.5) == (5.0, 2.25)
-    assert cli.default_paper_at("box") == (5.5, 2.75) and cli.default_paper_at("window") == (0.0, 0.0)
+    assert cutting.pouch_at(2.5) == (5.0, 2.25)
+    assert cutting.paper_at("box") == (5.5, 2.75) and cutting.paper_at("window") == (0.0, 0.0)
+    assert cutting.paper_at("window-cardstock") == cutting.paper_at("paper") == (0.0, 0.0)  # bare prints
 
 
 # --- handing it over --------------------------------------------------------------------------
@@ -192,6 +215,28 @@ def test_add_refuses_what_cant_describe_a_printed_sheet_and_keeps_nothing(
     assert result.exit_code == 1, result.output
     assert want in result.output
     assert list(deck_boxes.iterdir()) == []
+
+
+def test_printing_the_3x3_cut_and_the_deck_box_read_one_paper_table(files):
+    from mtgproxy import papers, printing
+
+    assert list(papers.PAPERS) == ["plain", "glossy", "premium", "holo"]
+    assert deckbox.BOX_PAPERS == ("plain", "glossy", "premium")  # what the workbench sends
+    assert [hand_over(files, f"box-{p}", paper=p).stock().paper_gsm for p in deckbox.BOX_PAPERS] == [
+        80,
+        135,
+        220,
+    ]
+    with pytest.raises(deckbox.DeckBoxError, match="--paper is one of plain, glossy, premium, got 'holo'"):
+        hand_over(files, "foily", paper="holo")
+    assert [cutting.preset_for(p) for p in (*papers.PAPERS, None)] == ["laminate"] * 3 + ["foil", "laminate"]
+    assert [cutting.sheet_name(n) for n in cutting.SHEETS] == [
+        "a laminated 3x3",
+        "a foil 3x3",
+        "a plain paper 3x3",
+    ]
+    with pytest.raises(printing.PrintError, match=r"unknown paper 'matte' \(plain, glossy, premium, holo\)"):
+        printing.print_pdf(files["box"], "matte")
 
 
 def test_a_missing_option_is_a_usage_error(files):
@@ -398,7 +443,10 @@ def test_a_dry_run_of_the_anti_venom_sized_box_runs_its_whole_job(files, monkeyp
 def test_the_blade_settings_list_the_deck_boxs_presets_and_a_saved_force_cuts_the_box(files, monkeypatch):
     result = CliRunner().invoke(cli.app, ["blade", "box", "--force", "-1"])
     assert result.exit_code == 0, result.output
-    assert "box: force 32 · speed 4 · depth 6 · 4 passes  (force 32 (built-in 33)" in result.output
+    assert (
+        "box: force 32 · speed 4 · depth 6 · 4 passes, folds scored at force 15 · speed 10 · depth 3  "
+        "(force 32 (built-in 33)" in result.output
+    )
     hand_over(files, window=False)
     (o,), _ = cut(monkeypatch, "anti-venom")
     assert (o.force, o.depth) == (32, 6)
@@ -408,3 +456,73 @@ def test_the_blade_settings_list_the_deck_boxs_presets_and_a_saved_force_cuts_th
     assert titles[0].startswith("box (the laminated deck box): force 32") and titles[0].endswith("(saved)")
     assert "window (a deck box's window, bare 220 gsm): force 33 · speed 4 · depth 3 · 2 passes" in titles
     assert [c.value for c in cutmenu.paper_choices("laminate")] == ["laminate", "foil", "paper"]
+
+
+def test_the_folds_are_scored_with_the_box_presets_score_blade_as_saved(files, monkeypatch, blade_file):
+    hand_over(files, window=False)
+    result = CliRunner().invoke(cli.app, ["blade", "box", "--score-depth", "-1", "--score-speed", "8"])
+    assert result.exit_code == 0, result.output
+    assert "folds scored at force 15 · speed 8 · depth 2  (score speed 8 (built-in 10), score depth 2" in (
+        result.output
+    )
+    assert json.loads(blade_file.read_text())["box"]["score_depth"] == 2
+    (o,), _ = cut(monkeypatch, "anti-venom")
+    assert (o.score_force, o.score_speed, o.score_depth, o.depth) == (15, 8, 2, 6)
+    (o,), _ = cut(monkeypatch, "anti-venom", "--laminate", "125")  # a worked-out blade keeps the score
+    assert (o.score_force, o.score_speed, o.score_depth, o.depth) == (15, 8, 2, 7)
+    result = CliRunner().invoke(cli.app, ["blade", "box", "--reset"])
+    assert result.exit_code == 0 and cutting.presets()["box"] == cutting.BUILT_IN["box"]
+
+
+def test_a_preset_without_a_score_blade_has_none_to_change_and_scores_at_the_light_default(
+    monkeypatch, tmp_path
+):
+    result = CliRunner().invoke(cli.app, ["blade", "laminate", "--score-force", "+1"])
+    assert result.exit_code == 1 and "laminate has no score force: it scores no folds" in result.output
+    with pytest.raises(ValueError, match="no score depth"):
+        cutting.save_blade("paper", score_depth=2)
+    assert "score_force" not in cutting.ranges("laminate") and "score_force" in cutting.ranges("box")
+    svg = tmp_path / "box.svg"
+    svg.write_text(BOX)
+    seen = []
+    monkeypatch.setattr(cutting, "run_cut", lambda o: seen.append(o) or 0)
+    args = ["cut", "--svg", str(svg), "--reg-inset", "5"]
+    CliRunner().invoke(cli.app, [*args, "--preset", "laminate"])
+    CliRunner().invoke(cli.app, [*args, "--preset", "box", "--score-force", "12"])  # a flag wins
+    assert [(o.score_force, o.score_speed, o.score_depth) for o in seen] == [(15, None, 3), (12, 10, 3)]
+
+
+def test_the_blade_settings_menu_edits_the_score_blade_like_the_cut_blade(monkeypatch):
+    from mtgproxy import cutmenu
+    from test_cutting import answer_text
+
+    asked = menu(monkeypatch, "score_force", "done")
+    texts = answer_text(monkeypatch, "+2")
+    cutmenu.edit_blade("box")
+    assert asked[0][1] == [
+        "force 33", "speed 4", "depth 6", "passes 4", "score force 15", "score speed 10", "score depth 3", "done",
+    ]  # fmt: skip
+    assert texts[0][0] == "Score force, now 15 (1-40): a number, or +1 / -1; empty keeps it:"
+    assert cutting.presets()["box"].score == cutting.Score(17, 10, 3)
+    assert asked[1][0].startswith(
+        "box blade, force 33 · speed 4 · depth 6 · 4 passes, folds scored at force 17"
+    )
+    assert asked[1][1][4] == "score force 17 (built-in 15)"
+    asked = menu(monkeypatch, "done")
+    cutmenu.edit_blade("laminate")
+    assert asked[0][1] == ["force 20", "speed 25", "depth 5", "passes 3", "done"]
+
+
+def test_a_blade_saved_after_the_cut_reaches_one_more_pass_on_a_worked_out_stock(files, monkeypatch):
+    """The box blade for another stock is worked out from the box preset at each run, so more depth
+    saved in the after-cut menu cuts the extra pass, as it does on the measured stock."""
+    from test_cutting import answer_text
+
+    hand_over(files, window=False)
+    menu(monkeypatch, "blade", "depth", "done", "pass", "done")
+    answer_text(monkeypatch, "+1")
+    jobs, result = cut(monkeypatch, "anti-venom", "--laminate", "125")
+    assert result.exit_code == 0, result.output
+    assert [(j.force, j.depth, j.passes, j.scores) for j in jobs] == [(33, 7, 5, True), (33, 8, 1, False)]
+    assert "This job cuts at force 33 · speed 4 · depth 8 · 5 passes, folds scored at" in result.output
+    assert cutting.presets()["box"].depth == 7  # saved for every cut after

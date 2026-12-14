@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import needs_engine
-from mtgproxy import cli, cutting, layout, tell
+from mtgproxy import cli, cutmenu, cutting, layout, tell
 
 
 def geometry():
@@ -102,13 +102,13 @@ def test_a_foil_run_kiss_cuts_with_the_foil_preset_and_proofs_at_that_same_blade
     o = cut_options(monkeypatch, "--proof")
     assert (o.force, o.speed, o.depth, o.passes) == (7, 13, 2, 1)
     assert o.proof_blade == (7, 13, 2)  # the proof is the test of the kiss cut's depth
-    assert o.paper_at == cutting.FOIL_AT == (2.5, 0.0)  # clear of the sensor's reach on the left
+    assert o.paper_at == cutting.PAPER_AT["foil"] == (2.5, 0.0)  # clear of the sensor's reach on the left
     o = cut_options(monkeypatch, "--proof", "--depth", "3")
     assert (o.depth, o.proof_blade) == (3, (7, 13, 3))
     o = cut_options(monkeypatch, "--proof", "--proof-blade", "10,5,1")
     assert o.proof_blade == (10, 5, 1)
     o = cut_options(monkeypatch, "--proof", "--preset", "laminate")  # a given preset wins
-    assert (o.force, o.passes, o.proof_blade, o.paper_at) == (20, 3, None, cutting.LAMINATED_AT)
+    assert (o.force, o.passes, o.proof_blade, o.paper_at) == (20, 3, None, cutting.PAPER_AT["laminate"])
 
 
 def test_a_foil_proof_traces_the_square_alone_so_it_peels_off_whole(monkeypatch, tmp_path):
@@ -146,10 +146,11 @@ def test_a_laminated_sheet_is_expected_where_the_cut_logs_found_them_and_plain_p
     # The six proxy sheets of 2026-10-28, where the placement found each (paper corner, mm from the
     # grid's): with the frame expecting them at (0, 0) every one was hunted for, 50-160 s each.
     found = [(5.61, -0.86), (4.17, -3.39), (6.08, -2.45), (4.17, -0.7), (4.8, -1.17), (5.27, -1.02)]
-    right, down = cutting.LAMINATED_AT
+    right, down = cutting.PAPER_AT["laminate"]
+    assert (right, down) == (5.0, -1.75)
     assert all(abs(x - right) <= 1.5 and abs(y - down) <= 1.7 for x, y in found)  # its middle reads ink
     monkeypatch.chdir(tmp_path)
-    assert cut_options(monkeypatch).paper_at == cutting.LAMINATED_AT
+    assert cut_options(monkeypatch).paper_at == cutting.PAPER_AT["laminate"]
     assert cut_options(monkeypatch, "--preset", "paper").paper_at == (0.0, 0.0)
     assert cut_options(monkeypatch, "--preset", "paper", "--paper-at", "3").paper_at == (3.0, 3.0)
 
@@ -433,7 +434,12 @@ def test_enter_cuts_a_laminated_3x3_over_bluetooth_and_reads_no_run_json(monkeyp
             "Quit",
         ],
     )
-    assert (o.paper, o.run, o.connection, o.paper_at) == ("laminate", None, "ble", cutting.LAMINATED_AT)
+    assert (o.paper, o.run, o.connection, o.paper_at) == (
+        "laminate",
+        None,
+        "ble",
+        cutting.PAPER_AT["laminate"],
+    )
     assert (o.force, o.passes, o.dry_run, o.proof, o.probe) == (20, 3, False, False, False)
 
 
@@ -441,7 +447,7 @@ def test_the_foil_line_cuts_with_the_foil_preset_where_a_foil_sheet_is_laid(monk
     monkeypatch.chdir(tmp_path)
     menu(monkeypatch, "foil", "done")
     o = cut_options(monkeypatch)
-    assert (o.paper, o.force, o.passes, o.paper_at, o.proof_cross) == ("foil", 7, 1, cutting.FOIL_AT, False)
+    assert (o.paper, o.force, o.passes, o.paper_at, o.proof_cross) == ("foil", 7, 1, (2.5, 0.0), False)
 
 
 def test_foil_comes_first_when_the_newest_run_is_foil(monkeypatch, tmp_path, proxies_root):
@@ -473,7 +479,15 @@ def test_options_pick_a_mode_then_the_paper_plain_paper_among_them(monkeypatch, 
     asked = menu(monkeypatch, "options", "proof", "paper", "done")
     o = cut_options(monkeypatch)
     assert [m for m, _ in asked[:3]] == ["Cut:", "Options:", "Paper:"]
-    assert asked[1][1][0] == "cut every card"
+    assert asked[1][1] == [
+        "cut every card",
+        "cut only some of the sheet's nine cards (asks which)",
+        "a proof cut on a printed target first, then y cuts / r rescans / q stops (after the blade or its "
+        "holder was reseated)",
+        "dry run: no machine, checks the job",
+        "probe: scan the marks, log what the machine reports, cut nothing",
+        "diagnose: read across every mark, cut nothing (a sheet that won't register, ~4 min)",
+    ]
     assert asked[2][1] == [
         "laminated: laminate blade, force 20 · speed 25 · depth 5 · 3 passes",
         "foil: foil blade, force 7 · speed 13 · depth 2 · 1 pass",
@@ -487,6 +501,13 @@ def test_options_pick_a_mode_then_the_paper_plain_paper_among_them(monkeypatch, 
         False,
         (0.0, 0.0),
     )
+
+
+def test_options_diagnose_a_3x3_too(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    menu(monkeypatch, "options", "diagnose", "laminate")
+    o = cut_options(monkeypatch)
+    assert (o.paper, o.diagnose, o.dry_run, o.proof, o.probe) == ("laminate", True, False, False, False)
 
 
 def test_a_dry_run_from_the_options_names_the_sheet_by_its_paper(monkeypatch, tmp_path):
@@ -649,9 +670,39 @@ def test_enter_while_a_stopped_sheet_waits_brings_up_try_again_or_done(monkeypat
     result = CliRunner().invoke(cli.app, ["cut", "--proof"])
     assert result.exit_code == 0, result.output
     assert [m for m, _ in asked] == ["Sheet 1 stopped, nothing cut:", "Sheet 1 done:", "Sheet 2 done:"]
-    assert asked[0][1] == ["try again now: same job", "done"]
+    assert asked[0][1] == [
+        "try again now: same job",
+        "diagnose: read across every mark, cut nothing (a sheet that won't register, ~4 min)",
+        "done",
+    ]
+    assert cutmenu.WONT_REGISTER in result.output
     assert jobs[0] == jobs[1] and jobs[1].proof
     assert replace(jobs[2], proof=True, sheet=1) == jobs[0]
+
+
+def test_a_sheet_that_wont_register_can_be_diagnosed_from_the_stop_menu_and_then_cut(monkeypatch, tmp_path):
+    """The stop menu's diagnose reads the marks and cuts nothing; then the stopped job waits for the
+    sheet again, and the menu comes back to try it."""
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "diagnose", "retry", "done")
+    jobs = failing_then_cutting(monkeypatch, fails=1)
+    result = CliRunner().invoke(cli.app, ["cut", "--proof"])
+    assert result.exit_code == 0, result.output
+    assert [m for m, _ in asked] == [
+        "Sheet 1 stopped, nothing cut:", "Sheet 1 stopped, nothing cut:", "Sheet 1 done:",
+    ]  # fmt: skip
+    assert [(j.diagnose, j.proof) for j in jobs] == [(False, True), (True, True), (False, True)]
+    assert replace(jobs[1], diagnose=False) == jobs[0] == jobs[2]
+
+
+def test_a_cameo_that_went_off_offers_no_diagnose(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    asked = menu(monkeypatch, "done")
+    failing_then_cutting(monkeypatch, 1, cutting.CutError("Lost the connection", lost=True))
+    result = CliRunner().invoke(cli.app, ["cut", "--preset", "laminate"])  # a flag: no first menu
+    assert result.exit_code == 1
+    assert asked == [("Sheet 1 stopped, nothing cut:", ["try again now: same job", "done"])]
+    assert cutmenu.WONT_REGISTER not in result.output
 
 
 def test_ctrl_c_while_a_stopped_sheet_waits_brings_up_the_menu_too(monkeypatch, tmp_path):
@@ -929,7 +980,7 @@ def test_a_dry_run_pass_by_pass_says_so(tmp_path, capsys, monkeypatch):
     o = cutting.CutOptions(dry_run=True, out_dir=tmp_path, pass_by_pass=True)
     assert cutting.run_cut(o) == 0
     out = capsys.readouterr().out
-    assert "passes 3, pass by pass ·" in out and "Cutting, pass 3 of 3" in out and "scored line" not in out
+    assert "3 passes, pass by pass ·" in out and "Cutting, pass 3 of 3" in out and "scored line" not in out
 
 
 def test_an_svg_sheet_says_where_its_marks_are_and_how_big_its_page_is(tmp_path):

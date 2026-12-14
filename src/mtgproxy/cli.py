@@ -28,6 +28,7 @@ from . import (
     layout,
     manifest,
     notes,
+    papers,
     printing,
     scans,
     tell,
@@ -66,7 +67,7 @@ PAPER_AT_REACH = 20.0  # mm either way from the grid's corner a --paper-at may p
 
 def parse_paper_at(value: str) -> tuple[float, float]:
     """--paper-at RIGHT,DOWN (x first, unlike --scan-start), or one number for both; negative is
-    left of or above the grid's corner, where the 2026-10-28 proxy sheets lay (cutting.LAMINATED_AT)."""
+    left of or above the grid's corner, where the 2026-10-28 proxy sheets lay (cutting.PAPER_AT)."""
     try:
         parts = [float(v) for v in value.split(",")]
     except ValueError:
@@ -80,15 +81,6 @@ def parse_paper_at(value: str) -> tuple[float, float]:
         )
     right, down = parts
     return right, down
-
-
-def default_paper_at(preset: str) -> tuple[float, float]:
-    """Where the paper is expected without --paper-at: a laminated sheet where the cut logs found
-    them (cutting.LAMINATED_AT), a deck box's in its pouch on the tack (deckbox.paper_at), a foil
-    sheet where it should be laid (cutting.FOIL_AT), plain paper and a deck box's bare print on the
-    grid's corner."""
-    at = {"laminate": cutting.LAMINATED_AT, "foil": cutting.FOIL_AT, "box": deckbox.paper_at()}
-    return at.get(preset, (0.0, 0.0))
 
 
 def parse_target(value: str) -> tuple[float, float]:
@@ -386,6 +378,12 @@ def notes_cmd(
     _notes(name, out or runs_parent())
 
 
+PRESETS_HELP = " | ".join(
+    f"{n} ({cutting.PRESET_WORDS[n]}: {cutting.blade_line(p)})" for n, p in cutting.BUILT_IN.items()
+)
+DECK_BOX_PRESETS = [n for n in cutting.BUILT_IN if n not in cutting.SHEETS]
+
+
 @app.command(
     help=(
         "Cut a printed sheet on the Cameo 5 Alpha. Reads run.json from the current directory (or --run) "
@@ -402,10 +400,9 @@ def cut(
         str | None,
         typer.Option(
             "--preset",
-            help="blade settings: laminate (force 20, speed 25, depth 5, 3 passes) | "
-            "paper (force 10, speed 5, depth 1, 1 pass) | foil (force 7, speed 13, depth 2, 1 pass: kiss-cuts "
-            "holographic sticker paper) | box and window (the deck box's: `mtg-proxy deckbox cut` picks "
-            "them); default: the sheet's, foil for a --foil run, else laminate. The flags below override",
+            help=f"blade settings, as built in: {PRESETS_HELP}. `mtg-proxy deckbox cut` picks the deck "
+            f"box's ({', '.join(DECK_BOX_PRESETS)}); default: the sheet's, foil for a --foil run, else "
+            "laminate. The flags below override; `mtg-proxy blade` shows them as saved",
         ),
     ] = None,
     force: Annotated[int | None, typer.Option(min=1, max=40)] = None,
@@ -431,22 +428,34 @@ def cut(
         ),
     ] = None,
     score_force: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--score-force",
             min=1,
             max=40,
-            help="force for the SVG's scored lines (stroke #00ff00), cut first in one pass (15 and depth 3 "
-            "score the deck box's 80 µm film, 2026-10-26)",
+            help="force for the SVG's scored lines (stroke #00ff00), cut first in one pass (default: the "
+            f"preset's score blade, as the box has; {cutting.SCORE_FORCE} for a preset without one)",
         ),
-    ] = cutting.SCORE_FORCE,
+    ] = None,
     score_speed: Annotated[
         int | None,
-        typer.Option("--score-speed", min=1, max=30, help="speed for the scored lines (default: the cut's)"),
+        typer.Option(
+            "--score-speed",
+            min=1,
+            max=30,
+            help="speed for the scored lines (default: the preset's score blade's, else the cut's)",
+        ),
     ] = None,
     score_depth: Annotated[
-        int, typer.Option("--score-depth", min=0, max=10, help="AutoBlade depth for the scored lines")
-    ] = cutting.SCORE_DEPTH,
+        int | None,
+        typer.Option(
+            "--score-depth",
+            min=0,
+            max=10,
+            help="AutoBlade depth for the scored lines (default: the preset's score blade's, else "
+            f"{cutting.SCORE_DEPTH})",
+        ),
+    ] = None,
     no_scores: Annotated[
         bool,
         typer.Option(
@@ -593,8 +602,8 @@ def cut(
             help="where the paper's top-left corner is expected: RIGHT mm right of the mat grid's corner, "
             "then DOWN mm below it (x first, the other way round from --scan-start's TOP,LEFT; negative "
             "is left or up); one number sets both. The sensor finds the sheet within a few mm of it "
-            "either way and reads it there. Default: where laminated proxy sheets lie (5,-1.75), "
-            "0,0 with --preset paper",
+            "either way and reads it there. Default: where the preset's kind of sheet lies "
+            f"({', '.join(f'{k} {r:g},{d:g}' for k, (r, d) in cutting.PAPER_AT.items())}; 0,0 for the rest)",
         ),
     ] = None,
     verbose: Annotated[
@@ -620,27 +629,13 @@ def cut(
     _fresh(allow_stale)
     if preset is not None and preset not in cutting.BUILT_IN:
         fail(f"--preset must be one of {', '.join(cutting.BUILT_IN)}, got {preset!r}")
-    no_run = False
+    params = {k: v for k, v in given.items() if k not in ("ctx", "scan", "allow_stale")}
     if _cut_menu_wanted(ctx):
         picked = cutmenu.ask("Bluetooth" if ble else "USB")
         if picked is None:
             raise typer.Exit()
-        no_run, preset = True, picked.preset
-        dry_run, proof, probe = (picked.mode == m for m in ("dry-run", "proof", "probe"))
-        slots = cutmenu.say(picked.slots)
-    params = {k: v for k, v in given.items() if k not in ("ctx", "scan", "allow_stale")}
-    cut_flow(
-        **{
-            **params,
-            "run": run,
-            "no_run": no_run,
-            "preset": preset,
-            "dry_run": dry_run,
-            "proof": proof,
-            "probe": probe,
-            "slots": slots,
-        }
-    )
+        params.update(no_run=True, **picked.flow())
+    cut_flow(**params)
 
 
 def cut_flow(
@@ -653,9 +648,9 @@ def cut_flow(
     passes: int | None = None,
     pass_by_pass: bool = False,
     slots: str | None = None,
-    score_force: int = cutting.SCORE_FORCE,
+    score_force: int | None = None,
     score_speed: int | None = None,
-    score_depth: int = cutting.SCORE_DEPTH,
+    score_depth: int | None = None,
     no_scores: bool = False,
     y_off: float | None = None,
     x_off: float | None = None,
@@ -682,20 +677,27 @@ def cut_flow(
     verbose: bool = False,
     one_sheet: bool = False,
     after_run: Callable[[cutting.CutOptions, bool], None] | None = None,
+    blade: Callable[[], cutting.Preset] | None = None,
+    notes: list[str] | None = None,
 ) -> None:
     """Cut a sheet and then watch the mat for the next, as `cut` does once its menu is answered. The
     defaults are `cut`'s (tests/test_cutting.py checks they agree). Ends in typer.Exit. ``no_run``:
     read no run.json, not even this folder's, for the cut menu's cuts, which go by the paper alone.
     Otherwise a run.json (``run``, else this folder's) gives the paper's preset and the printed marks.
 
+    The blade, the score blade's included, is the preset's as it now cuts, the flags given over it,
+    and asked for again after the operator changes the blade settings between runs. ``blade``: a job
+    that works its blade out from a preset (a deck box on another stock) says how, and is asked too.
+
     At a terminal a stop at the machine is recovered from (``_after_stop``): with nothing cut, the
-    same job starts again once the sheet is reloaded; after part of the cut, a menu offers the cards
-    not cut yet. From a script any stop exits 1.
+    same job starts again once the sheet is reloaded, or a diagnose of the marks runs first; after
+    part of the cut, a menu offers the cards not cut yet. From a script any stop exits 1.
 
     ``one_sheet``: the job is one sheet's alone (a deck box), so after its cut the menu comes at once,
     with no next sheet, and the mat isn't watched for one. ``after_run`` hears every run that reached
     for the machine, with its options (``proof_from`` how many proof targets are cut by then) and
-    whether the cut went through (deckbox.recorder)."""
+    whether the cut went through (deckbox.recorder). ``notes``: what the operator should know before
+    the cut, said first."""
     tell.verbose = verbose
     info: RunInfo | None = None
     sidecar = None if no_run else find_sidecar(run)
@@ -718,25 +720,22 @@ def cut_flow(
         preset = cutting.preset_for(info.paper if info else None)
         if info and info.paper:
             tell.detail(f"preset {preset}, for the sheet's {info.paper} paper")
-    given = (force, speed, depth, passes)
+    given = {"force": force, "speed": speed, "depth": depth, "passes": passes,
+             "score_force": score_force, "score_speed": score_speed, "score_depth": score_depth}  # fmt: skip
+    own = blade or (lambda: cutting.presets()[preset])
 
     def blade_of() -> dict:
-        """The job's blade: the preset as it now cuts (with the saved changes), the flags given over it.
-        Asked again after the operator changes the blade between sheets."""
-        b = cutting.presets()[preset]
-        f, s, d, p = (
-            b_v if g is None else g
-            for b_v, g in zip((b.force, b.speed, b.depth, b.passes), given, strict=True)
-        )
-        at_job = (f, s, d) if b.proof_at_job_blade else None
-        return {"force": f, "speed": s, "depth": d, "passes": p,
-                "proof_blade": parse_blade(proof_blade) if proof_blade else at_job}  # fmt: skip
+        """The job's blade: the preset as it now cuts (with the saved changes), or the blade the job
+        works out from it, the flags given over it."""
+        b = own()
+        settings = {k: v if given[k] is None else given[k] for k, v in cutting.blade_settings(b).items()}
+        at_job = (settings["force"], settings["speed"], settings["depth"]) if b.proof_at_job_blade else None
+        return {**settings, "proof_blade": parse_blade(proof_blade) if proof_blade else at_job}
 
-    blade = cutting.presets()[preset]
     o = cutting.CutOptions(
         **blade_of(),
         pass_by_pass=pass_by_pass,
-        scores=not no_scores, score_force=score_force, score_speed=score_speed, score_depth=score_depth,
+        scores=not no_scores,
         x_off=x_off, y_off=y_off,
         connection="ble" if ble else "usb", ble_name=ble_name,
         svg=svg, dry_run=dry_run,
@@ -745,8 +744,8 @@ def cut_flow(
         probe=probe, sense=sense, diagnose=diagnose, check=not no_check, register=register or ("scan" if no_check else "sensor"), proof=proof, scan_starts=[parse_start(v) for v in scan_start or []] or None,
         proof_targets=[parse_target(v) for v in proof_target] if proof_target else None,
         proof_target_size=proof_target_size, proof_from=proof_from,
-        proof_cross=blade.proof_cross if proof_cross is None else proof_cross,
-        paper_at=parse_paper_at(paper_at) if paper_at is not None else default_paper_at(preset),
+        proof_cross=own().proof_cross if proof_cross is None else proof_cross,
+        paper_at=parse_paper_at(paper_at) if paper_at is not None else cutting.paper_at(preset),
         printed_marks=info.marks if info else None,
         slots=parse_slots(slots) if slots is not None else None,
     )  # fmt: skip
@@ -754,7 +753,10 @@ def cut_flow(
         cutting.check(o)  # before the loop: a retry can't fix the options
     except cutting.CutError as e:
         fail(str(e))
+    for note in notes or []:
+        tell.line(note, warn=True)
     job, sheet = o, 1
+    stopped = None  # (the job, its stop) while a diagnose the stop menu asked for runs
     while True:
         o.sheet = sheet
         try:
@@ -768,12 +770,22 @@ def cut_flow(
             again = _after_stop(o, sheet, e)
             if again is None:
                 raise typer.Exit(1) from None
+            if again.diagnose and not o.diagnose:
+                stopped = (o, e)
             o = again
             continue
         except (engine.EngineMissing, LayoutError, RuntimeError) as e:
             fail(str(e))
         if after_run:
             after_run(o, rc == 0)
+        if stopped and rc == 0:  # the diagnose is read: back to the stopped job, the mat watched
+            again = _after_stop(stopped[0], sheet, stopped[1])
+            if again is None:
+                raise typer.Exit(1)
+            if not again.diagnose:
+                stopped = None
+            o = again
+            continue
         if rc or o.dry_run or o.probe or o.sense or o.diagnose:
             break
         if not _at_terminal():
@@ -787,9 +799,8 @@ def cut_flow(
             if then == "blade":
                 cutmenu.edit_blade(preset)
                 job = replace(job, **blade_of())
-                now = cutting.Preset(job.force, job.speed, job.depth, job.passes)
-                held = [f"--{k}" for k, g in zip(cutting.BLADE_RANGES, given, strict=True) if g is not None]
-                tell.line(f"This job cuts at {cutting.blade_line(now)} from here"
+                held = [f"--{k.replace('_', '-')}" for k, g in given.items() if g is not None]
+                tell.line(f"This job cuts at {job_line(job, own())} from here"
                           + (f", {' '.join(held)} as given" if held else ""))  # fmt: skip
             then = cutmenu.after_cut(sheet, proof=job.proof, slots=job.svg is None, next_sheet=not one_sheet)
         if then in ("next", "next-proof") and o.slots is not None:
@@ -812,6 +823,13 @@ def cut_flow(
         else:
             break
     raise typer.Exit(rc)
+
+
+def job_line(o: cutting.CutOptions, own: cutting.Preset) -> str:
+    """The job's blade as cutting.blade_line says a preset's, its score blade too when the preset
+    (``own``) has one."""
+    score = cutting.Score(o.score_force, o.score_speed, o.score_depth) if own.score else None
+    return cutting.blade_line(cutting.Preset(o.force, o.speed, o.depth, o.passes, score=score))
 
 
 COUNTDOWN_S = 5  # between the mat coming back in and the next sheet's scan
@@ -847,12 +865,16 @@ def _after_stop(o: cutting.CutOptions, sheet: int, e: cutting.CutError) -> cutti
     """After a stop at the machine: the job to run next on this sheet, or None for done. The mat is
     watched first, and a Cameo that went off or out of reach is looked for until it answers. With
     nothing cut, the same job starts again once the sheet is out and back in (a proof's next round
-    on the next target). After part of the cut nothing starts by itself: the menu offers the cards
-    not cut yet, when the cut knows them. Enter or Ctrl-C while it waits brings up the menu."""
+    on the next target), and the menu also offers a diagnose of the marks (the job with
+    ``diagnose``; cut_flow comes back here after it). After part of the cut nothing starts by
+    itself: the menu offers the cards not cut yet, when the cut knows them. Enter or Ctrl-C while it
+    waits brings up the menu."""
     if _await_mat(o, sheet, e) and e.stage == "machine":
         return o
     if e.stage == "machine":
-        return o if cutmenu.after_error(sheet) == "retry" else None
+        # The Cameo answered, so its sensor can read across the marks for a sheet that won't register.
+        pick = cutmenu.after_error(sheet, diagnose=not (e.lost or o.diagnose or o.probe or o.sense))
+        return {"retry": o, "diagnose": replace(o, diagnose=True)}.get(pick)
     # The proof was answered y before anything was cut, and an --svg's folds stay scored.
     again = replace(o, proof=False, scores=o.scores and not e.scored)
     pick = cutmenu.after_stop(sheet, e.left, slots=o.svg is None)
@@ -1022,30 +1044,36 @@ def offset(ctx: typer.Context) -> None:
 
 
 BladeValue = Annotated[str | None, typer.Option(metavar="N|+N|-N", help="a number, or a change: +1, -1")]
+ScoreValue = Annotated[
+    str | None,
+    typer.Option(metavar="N|+N|-N", help="the score blade's, for a preset that scores folds (box)"),
+]
 
 
 @app.command(
     help=(
         "The cut presets' blade settings: as built in, and the changes saved in data/blade.json that every "
-        "cut takes after (a duller blade wants more force). `blade laminate --force +1` saves one; "
-        "`blade laminate --reset` goes back to the built-in (a new blade). Bare at a terminal, asks."
+        "cut takes after (a duller blade wants more force). `blade laminate --force +1` saves one, "
+        "`blade box --score-depth -1` one of the box's score blade for its folds; `blade laminate --reset` "
+        "goes back to the built-in (a new blade). Bare at a terminal, asks."
     )
 )
 def blade(
-    preset: Annotated[str | None, typer.Argument(help="laminate, paper, foil, box or window")] = None,
+    preset: Annotated[str | None, typer.Argument(help=", ".join(cutting.BUILT_IN))] = None,
     force: BladeValue = None,
     speed: BladeValue = None,
     depth: BladeValue = None,
     passes: BladeValue = None,
+    score_force: ScoreValue = None,
+    score_speed: ScoreValue = None,
+    score_depth: ScoreValue = None,
     reset: Annotated[bool, typer.Option("--reset", help="back to the built-in settings")] = False,
 ) -> None:
     if preset is not None and preset not in cutting.BUILT_IN:
         fail(f"the preset must be one of {', '.join(cutting.BUILT_IN)}, got {preset!r}")
-    values = {
-        k: v
-        for k, v in zip(cutting.BLADE_RANGES, (force, speed, depth, passes), strict=True)
-        if v is not None
-    }
+    asked = (force, speed, depth, passes, score_force, score_speed, score_depth)
+    keys = {**cutting.BLADE_RANGES, **cutting.SCORE_RANGES}
+    values = {k: v for k, v in zip(keys, asked, strict=True) if v is not None}
     if (values or reset) and preset is None:
         fail("name the preset to change: mtg-proxy blade laminate --force +1")
     if values and reset:
@@ -1055,8 +1083,11 @@ def blade(
     elif values:
         now = cutting.presets()[preset]
         try:
+            if bad := [k for k in values if k not in cutting.ranges(preset)]:
+                raise ValueError(f"{preset} has no {cutting.say_setting(bad[0])}: it scores no folds")
             cutting.save_blade(
-                preset, **{k: cutting.parse_blade_value(k, v, getattr(now, k)) for k, v in values.items()}
+                preset,
+                **{k: cutting.parse_blade_value(k, v, cutting.setting(now, k)) for k, v in values.items()},
             )
         except ValueError as e:
             fail(str(e))
@@ -1499,7 +1530,7 @@ def deckbox_add(
         float, typer.Option("--inset", help="the marks' corners' distance from the paper's edges, mm")
     ],
     paper: Annotated[
-        str, typer.Option("--paper", help="the paper it printed on: plain | glossy | premium (220 gsm)")
+        str, typer.Option("--paper", help=f"the paper it printed on: {papers.say(deckbox.BOX_PAPERS)}")
     ],
     window: Annotated[
         Path | None, typer.Option("--window", help="the window's cut file, for a box with a window")
@@ -1589,13 +1620,14 @@ def deckbox_cut(
         str | None,
         typer.Option(
             "--stock",
-            help="the window's bare print: 220 | cardstock | paper (default: from the paper it printed on)",
+            help=f"the window's bare print: {' | '.join(f'{k} ({w})' for k, w in deckbox.STOCK_WORDS.items())} "
+            "(default: from the paper it printed on)",
         ),
     ] = None,
     margin: Annotated[
         float,
         typer.Option("--margin", min=0, max=8, help="how far the pouch reaches past the paper, mm"),
-    ] = deckbox.POUCH_MARGIN,
+    ] = cutting.POUCH_MARGIN,
     probe: Annotated[
         bool, typer.Option("--probe", help="scan the marks, log what the machine reports; cut nothing")
     ] = False,
@@ -1620,7 +1652,7 @@ def deckbox_cut(
     _fresh(allow_stale)
     if window:
         box_only = {"--proof": proof, "--paper-gsm": paper_gsm, "--laminate": laminate,
-                    "--open-window": open_window, "--margin": margin != deckbox.POUCH_MARGIN}  # fmt: skip
+                    "--open-window": open_window, "--margin": margin != cutting.POUCH_MARGIN}  # fmt: skip
         if given := [flag for flag, v in box_only.items() if v]:
             fail(f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} for the box cut, not --window's")
     elif stock is not None:
@@ -1637,17 +1669,13 @@ def deckbox_cut(
             )
     except deckbox.DeckBoxError as e:
         fail(str(e))
-    for note in plan.all_notes():
-        tell.line(note, warn=True)
     cut_flow(**plan.flow, ble=ble, verbose=verbose, one_sheet=True, after_run=deckbox.recorder(sheet, plan))
 
 
 @app.command(name="print", help="Print a PDF on the Windows PC's Epson queues (never from the Mac).")
 def print_cmd(
     pdf: Annotated[Path, typer.Argument(help="the sheet PDF", dir_okay=False)],
-    paper: Annotated[
-        str, typer.Option("--paper", help="plain | glossy | premium | holo (holographic sticker paper)")
-    ] = "glossy",
+    paper: Annotated[str, typer.Option("--paper", help=papers.say())] = "glossy",
     dry_run: Annotated[
         bool, typer.Option("-n", "--dry-run", help="copy to the PC, show the print command, stop")
     ] = False,

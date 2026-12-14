@@ -635,7 +635,7 @@ def test_cut_a_deck_box_with_none_handed_over_says_so(monkeypatch, cuts, capsys)
 
 def test_a_window_box_cuts_its_window_from_the_bare_print_first(monkeypatch, sheet_files, box_cuts, capsys):
     s = hand(sheet_files)
-    asked = script(monkeypatch, "deckbox", s.id, "window", "220", "quit")
+    asked = script(monkeypatch, "deckbox", s.id, "cut", "220", "quit")
     start()
     assert asked[1][1:] == (
         "Which deck box?",
@@ -645,23 +645,21 @@ def test_a_window_box_cuts_its_window_from_the_bare_print_first(monkeypatch, she
         "Anti Venom's window isn't cut:",
         [
             "cut it now, from the bare print (before laminating)",
-            "dry run of the window cut: no machine, checks the job",
+            cutmenu.MODES["dry-run"],
+            cutmenu.MODES["probe"],
+            cutmenu.MODES["diagnose"],
             "laminated already: cut the window open with the box",
             "back",
         ],
-    )
+    )  # the cut menu's modes, no proof cut: the sheet's targets are for the box
     assert asked[3][1] == "Printed on:"  # the print paper's stock first
     assert (
         asked[3][2][0] == "220 gsm Premium Glossy: force 33 · speed 4 · depth 3 · 2 passes, the window blade"
     )
     (k,) = box_cuts
-    assert (k["svg"].name, k["preset"], k["paper_at"], k["reg_inset"]) == (
-        "anti-venom-window.svg",
-        "window",
-        "0,0",
-        5,
-    )
-    assert k["one_sheet"] and k["no_run"] and not k["dry_run"]
+    assert (k["svg"].name, k["preset"], k["reg_inset"]) == ("anti-venom-window.svg", "window", 5)
+    assert "paper_at" not in k  # a bare print lies where cutting.PAPER_AT puts any: on the grid's corner
+    assert k["one_sheet"] and k["no_run"] and not (k["dry_run"] or k["probe"] or k["diagnose"])
     out = capsys.readouterr().out
     assert wizard.BARE_PRINT in out and wizard.AFTER_WINDOW in out
     after = deckbox.Sheet.read(s.dir)
@@ -673,7 +671,7 @@ def test_a_window_dry_run_keeps_nothing(monkeypatch, sheet_files, box_cuts, caps
     asked = script(monkeypatch, "deckbox", s.id, "dry-run", "cardstock", "quit")
     start()
     assert asked[3][2][0].startswith("cardstock or glossy photo paper: force 20")  # glossy's stock first
-    assert box_cuts[0]["dry_run"] and box_cuts[0]["force"] == 20
+    assert box_cuts[0]["dry_run"] and box_cuts[0]["preset"] == "window-cardstock"
     assert deckbox.Sheet.read(s.dir).window_cut is None and wizard.AFTER_WINDOW not in capsys.readouterr().out
 
 
@@ -684,7 +682,8 @@ def test_laminated_already_cuts_the_window_open_with_the_box(monkeypatch, sheet_
     assert asked[3][1:] == (
         "Laminated in:",
         [
-            "80 µm pouch, 220 gsm paper: force 33 · speed 4 · depth 6 · 4 passes",
+            "80 µm pouch, 220 gsm paper: force 33 · speed 4 · depth 6 · 4 passes, folds scored at force 15 · "
+            "speed 10 · depth 3",
             "another pouch or paper (asks)",
             "back",
         ],
@@ -692,7 +691,8 @@ def test_laminated_already_cuts_the_window_open_with_the_box(monkeypatch, sheet_
     (k,) = box_cuts
     assert (k["svg"].name, k["preset"], k["paper_at"]) == ("anti-venom-box.svg", "box", "5.5,2.75")
     assert len(geometry.load_kinds(k["svg"])[0]) == 2  # the box's outline and the window's
-    assert (k["score_force"], k["score_depth"], k["score_speed"]) == (15, 3, 10)
+    assert k["blade"]() == cutting.presets()["box"]  # its score blade with it
+    assert not any(key.startswith("score_") for key in k)
     after = deckbox.Sheet.read(s.dir)
     assert after.box_cut and after.window_cut and after.window_open and after.next() == "cut"
 
@@ -725,6 +725,8 @@ def test_the_box_offers_a_proof_cut_on_the_next_target_and_keeps_count(monkeypat
             "back",
         ],
     )
+    options = [c.title for c in cutmenu.mode_choices("every card", "a printed target")]
+    assert asked[3][2][2:5] == options[2:5]  # the 3x3's options, word for word
     (k,) = box_cuts
     assert k["proof"] and k["proof_from"] == 1 and len(k["proof_target"]) == 3
     after = deckbox.Sheet.read(s.dir)
@@ -738,11 +740,8 @@ def test_a_cut_box_offers_one_more_pass_first_and_no_proof_once_its_targets_are_
     asked = script(monkeypatch, "deckbox", s.id, "usual", "pass", "quit")
     start()
     assert asked[1][2][0] == "Anti Venom · printed 2026-12-13 21:04 · cut 2026-12-14 10:00"
-    assert asked[3][2][:2] == [
-        "one more pass: rescans, cuts once, the folds left as they are",
-        "cut the whole box again",
-    ]
-    assert not any("proof" in t for t in asked[3][2])
+    assert asked[3][2][:2] == [cutmenu.PASS, "cut the whole box again"]  # as after any cut
+    assert not any(t.startswith("a proof cut") for t in asked[3][2])
     assert "All 3 proof targets on this sheet are cut" in capsys.readouterr().out
     (k,) = box_cuts
     assert (k["passes"], k["no_scores"]) == (1, True)
@@ -759,17 +758,38 @@ def test_another_pouch_asks_its_numbers_and_warns_past_what_the_blade_cuts(
         "Paper, g/m² (now 220; empty keeps it):",
     ]
     (k,) = box_cuts
-    assert (k["force"], k["speed"], k["depth"], k["passes"]) == (33, 4, 7, 5)
-    assert "past what the AutoBlade cuts through" in capsys.readouterr().out
+    b = k["blade"]()
+    assert (b.force, b.speed, b.depth, b.passes) == (33, 4, 7, 5)
+    assert any("past what the AutoBlade cuts through" in n for n in k["notes"])
     assert (deckbox.Sheet.read(s.dir).laminate_um, deckbox.Sheet.read(s.dir).paper_gsm) == (125, 220)
 
 
-def test_a_box_cut_that_stops_says_what_to_try_and_isnt_done(monkeypatch, sheet_files, box_cuts, capsys):
+def test_a_box_that_wont_register_is_diagnosed_from_the_cut_loops_stop_menu_and_isnt_done(
+    monkeypatch, sheet_files, capsys
+):
+    """The advice and the diagnose come from the cut loop's stop menu, as for a 3x3 sheet."""
     s = hand(sheet_files, window=False)
-    box_cuts.through["ok"] = False
-    script(monkeypatch, "deckbox", s.id, "usual", "cut", "quit")
+    jobs = []
+
+    def run_cut(o):
+        jobs.append(o)
+        if not o.diagnose:
+            raise cutting.CutError("No scan agreed with the marks. Nothing was cut.")
+        return 0
+
+    monkeypatch.setattr(cutting, "run_cut", run_cut)
+    monkeypatch.setattr(cutting, "wait_for_next_sheet", lambda *a, **k: False)  # Enter: the menu
+    asked = script(monkeypatch, "deckbox", s.id, "usual", "cut", "diagnose", "done", "quit")
     start()
-    assert "A sheet that won't register" in capsys.readouterr().out
+    assert [m for _, m, _ in asked][-3:] == [
+        "Sheet 1 stopped, nothing cut:", "Sheet 1 stopped, nothing cut:", "mtg-proxy:",
+    ]  # fmt: skip
+    assert cutmenu.MODES["diagnose"] in asked[-3][2]
+    assert cutmenu.WONT_REGISTER in capsys.readouterr().out
+    assert [(j.diagnose, j.svg.name) for j in jobs] == [
+        (False, "anti-venom-box.svg"),
+        (True, "anti-venom-box.svg"),
+    ]
     after = deckbox.Sheet.read(s.dir)
     assert after.box_cut is None and after.laminated and after.next() == "box"
 

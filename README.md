@@ -41,7 +41,8 @@ they use instead. `--run` takes a run's folder name: `mtg-proxy cut --run mydeck
 src/mtgproxy/          engine.py (in-process engine), build.py (pipeline), decks.py (Moxfield/Archidekt/edh.land),
                        local.py (--images), fill.py (--fill),
                        layout.py (the sheet layout, cut SVG), cutting.py (mtg-proxy cut), cameo/ (the Cameo driver),
-                       deckbox.py (the paper deck box's sheets and cuts, docs/deck-box.md)
+                       deckbox.py (the paper deck box's sheets and cuts, docs/deck-box.md),
+                       papers.py (the print papers: words, weight, print queue)
 data/cut_offset.json   the machine's cut offset in mm, applied to every cut
 data/blade.json        the presets' blade settings as saved (mtg-proxy blade), gitignored
 data/offset_data.json  printer duplex offset, applied to the duplex PDF
@@ -306,7 +307,7 @@ apart across against 203 printed, where the laminated test sheet reads 203.01-20
 out right, and the cause isn't known.
 
 Lay a foil sheet with its top edge on the grid's top line and its corner about 2.5 mm right of the
-grid's corner, where the run expects it (`cutting.FOIL_AT`). On the corner itself the 3x3's left
+grid's corner, where the run expects it (`cutting.PAPER_AT`). On the corner itself the 3x3's left
 marks put the blank paper read beside them at the edge of the sensor's reach, and depending on how
 the mat goes in, the run stops before cutting ("The sheet lies too far left for the sensor to reach
 its left marks"). The pouch keeps laminated sheets clear of this. A mat unloaded while a proof cut waits
@@ -417,8 +418,9 @@ Cut:
 Enter cuts a laminated 3x3 with the `laminate` preset. When the newest run in `~/Desktop/proxies`
 is a foil run, the foil line comes first and Enter cuts it with `foil`; the wizard's "Cut it now?"
 after a print puts that run's paper first. "Options…" asks what to do (cut every card, only some
-slots, a proof cut first, a dry run or a probe), then the paper: laminated, foil, or plain paper for
-calibration sheets (`paper`). The menu reads no `run.json`: the session log and the job's line are
+slots, a proof cut first, a dry run, a probe or a diagnose), then the paper: laminated, foil, or
+plain paper for calibration sheets (`paper`). The deck box's menus offer the same list
+(`cutmenu.mode_choices`), less the slots. The menu reads no `run.json`: the session log and the job's line are
 named by the paper and the time (`output/cut/laminate-3x3.<date>-<time>.session.jsonl`, "Cutting a
 laminated 3x3, sheet 2"). `--usb` and `--ble-name` keep the menu; any other flag, or a pipe, skips it
 and cuts as told. Cut that way, `cut` reads a `run.json` when there is one (this folder's, or
@@ -461,14 +463,15 @@ Settings, AutoBlade only (the Kraft blade can't turn the 3 mm corners):
 | `laminate` (default): 130–135 gsm glossy in 80 µm pouches | 20 | 25 | 5 | 3 |
 | `paper`: plain copier paper, cut through | 10 | 5 | 1 | 1 |
 | `foil`: holographic sticker paper, kiss-cut (see Foils) | 7 | 13 | 2 | 1 |
-| `box`: the paper deck box, 220 gsm in an 80 µm pouch (docs/deck-box.md) | 33 | 4 | 6 | 4 |
+| `box`: the paper deck box, 220 gsm in an 80 µm pouch (docs/deck-box.md); its folds scored at force 15, speed 10, depth 3 | 33 | 4 | 6 | 4 |
 | `window`: a deck box's window, on the bare 220 gsm print | 33 | 4 | 3 | 2 |
+| `window-cardstock`: a deck box's window on bare cardstock or glossy photo paper, untested | 20 | 5 | 3 | 2 |
 
 Cut from a script, a run's `run.json` picks the preset when `--preset` isn't given: `foil` for a
-`--foil` run, `laminate` for everything else. Explicit flags override the preset. `box` and
-`window` cut no 3x3, so the cut menu's paper question leaves them out: `mtg-proxy deckbox cut` and
-the wizard's "Cut a deck box" pick them, and work out the box's blade for another paper or pouch
-from `box` as it cuts now.
+`--foil` run, `laminate` for everything else (`src/mtgproxy/papers.py` says which per paper). Explicit
+flags override the preset. The deck box's presets cut no 3x3, so the cut menu's paper question
+leaves them out: `mtg-proxy deckbox cut` and the wizard's "Cut a deck box" pick them, and work out
+the box's blade for another paper or pouch from `box` as it cuts now, at each run.
 
 A blade dulls, and a dull one wants more force. "Blade settings" in the `mtg-proxy` menu, also in
 the cut menu and in the menu Enter brings up after each sheet, changes a preset's force, speed, depth or passes: type a number
@@ -477,18 +480,20 @@ bare `mtg-proxy blade` lists the presets as they cut now. The change is saved at
 `data/blade.json` (this Mac's, gitignored) and every cut after takes it, the rest of the batch
 included, until `mtg-proxy blade laminate --reset` or "back to the built-in" in the menu, for a new
 blade. While one applies, the job line says `laminate blade as saved` with its numbers. A flag
-given to `cut` still wins over it. The deck box's `box` and `window` presets are in the same menu
+given to `cut` still wins over it. The deck box's presets are in the same menu
 (`mtg-proxy blade box --depth +1`), so a dull blade is handled the same way for both kinds of sheet.
+A preset that scores folds (`box`) has a score blade too, shown and changed there the same way as
+score force, speed and depth (`mtg-proxy blade box --score-depth -1`).
 
 An `--svg` can mark lines to score: a path stroked `#00ff00` (its own stroke or its group's, in
 any spelling of the colour, `#0f0` or `lime` too) is cut in one pass with a light blade, meant to
 mark a laminated sheet's top film along a fold and leave the sheet whole. Every other stroke is cut
-through. After the scan and any proof cuts, every scored line is cut once with `--score-force`
-(default 15), `--score-speed` (default the cut's speed) and `--score-depth` (default 3); then the
-blade is set back to the job's, in the same cutting area, and everything else is cut. The default
-is the deck box's: on Orah's and Rocco's 220 gsm boxes in 80 µm pouches (2026-10-26), force 15 and
-depth 3 cut the fold dashes through the top film and left the sheet whole (the deck box scores at
-speed 10). A score blade at least as heavy as the cut's in
+through. After the scan and any proof cuts, every scored line is cut once with the preset's score
+blade, `box`'s force 15, speed 10, depth 3 (on Orah's and Rocco's 220 gsm boxes in 80 µm pouches,
+2026-10-26, that cut the fold dashes through the top film and left the sheet whole); then the
+blade is set back to the job's, in the same cutting area, and everything else is cut. A preset
+without a score blade scores at the box's force 15 and depth 3, at the cut's speed.
+`--score-force`, `--score-speed` and `--score-depth` override either. A score blade at least as heavy as the cut's in
 both force and depth is refused, since its one pass would go as deep as a pass of the cut; with
 `--preset paper` that means giving a lighter score. An SVG without scored lines cuts as it always
 has, and so does every proxy sheet. `--no-scores` leaves the scored lines uncut, for another pass on
@@ -519,8 +524,10 @@ folds).
 A sheet that stops before anything was cut (marks not found or misread, a sheet lifting, the proof
 stopped with `q`, no mat, the Cameo off or out of reach) says why and watches the mat again: put
 the sheet right, unload and load it, and five seconds after the mat is back in the same job starts
-again by itself, a proof on the next target. Enter or Ctrl-C brings up "try again now" or "done"
-instead. When the Cameo went off or out of range, the waiting line says what it waits for
+again by itself, a proof on the next target. Enter or Ctrl-C brings up "try again now", "diagnose"
+or "done" instead, with what to try for a sheet that won't register: diagnose reads across every
+mark without a scan (about 4 minutes), says which one reads wrong and cuts nothing, then the mat is
+watched for the sheet again. A Cameo that went off gets no diagnose. When the Cameo went off or out of range, the waiting line says what it waits for
 ("Waiting for the Cameo: switch it on…", then "Load the sheet…") and the cut finds the Cameo again
 by itself. A Cameo switched off comes back with the mat out and its carriage rehomed, so the sheet is
 always registered again; one that stayed on with the mat in is asked to be switched off and on.
@@ -779,7 +786,7 @@ below the grid's corner (negative: left or above; one number for both). Every re
 scan starts there, `--diagnose`'s included, and so does the default scan start; the check then finds
 the sheet within a few millimetres of it and follows it. Without `--paper-at`, a laminated sheet is
 expected where the cut logs found them: 5 mm right of and 1.75 mm above the grid's corner
-(`cutting.LAMINATED_AT`). The six proxy sheets of 2026-10-28, the first printed through the PC, lay
+(`cutting.PAPER_AT`, where each kind of sheet lies, the deck box's pouch beside the 3x3's). The six proxy sheets of 2026-10-28, the first printed through the PC, lay
 4.2-6.1 mm right and 0.7-3.4 mm above it, and with the paper expected on the grid's corner each one
 was hunted for (50-160 s). `--preset paper` expects plain paper on the grid's corner. After the scan
 everything is measured from the top-left mark, so the cut itself is the same.
@@ -787,7 +794,7 @@ everything is measured from the top-left mark, so the cut itself is the same.
 A laminated sheet can also lie with its whole pouch on the mat's tacky area, the pouch's corner on
 the grid's: a pouch margin left on the untacky border lifts, and the scan misreads the marks beside
 it. The deck box lays its sheets this way, and `mtg-proxy deckbox cut` (and `--preset box`) expects
-the paper where the cut logs found such sheets, 5.5 mm right and 2.75 mm down (`deckbox.paper_at`,
+the paper where the cut logs found such sheets, 5.5 mm right and 2.75 mm down (`cutting.pouch_at`,
 docs/deck-box.md).
 
 Finish: cut cards can delaminate at the edges. Run them through the laminator again. Cloudy

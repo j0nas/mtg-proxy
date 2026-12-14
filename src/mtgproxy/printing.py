@@ -2,8 +2,9 @@
 
 Nothing is printed from the Mac. A PDF is turned upright (the driver ignores a
 landscape setting and clips the page), copied to the PC with scp, and handed to
-SumatraPDF over SSH with scaling off, aimed at one of the PC's print queues.
-Each queue carries its own paper preset as its defaults (docs/printer-presets/).
+SumatraPDF over SSH with scaling off, aimed at the PC's print queue for the
+paper (papers.PAPERS). Each queue carries its own paper preset as its defaults
+(docs/printer-presets/).
 """
 
 from __future__ import annotations
@@ -17,18 +18,14 @@ from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
 
+from . import papers
+
 HOST = "pomelomadness.local"
 USER = "jonas"
 KEY = Path("~/.ssh/pomelomadness_ed25519").expanduser()
 REMOTE_DIR = "C:/Users/jonas/Desktop/projects/mtg-proxy/print"
 SUMATRA = r"C:\Users\jonas\AppData\Local\SumatraPDF\SumatraPDF.exe"
 
-QUEUES = {
-    "plain": "ET-8550 Series(Network)",
-    "glossy": "Glossy photo paper proxies",
-    "premium": "Premium glossy paper",
-    "holo": "Holographic sticker proxies",
-}
 # paper name -> (short side, long side) in mm
 PAPERS = {"A4": (210.0, 297.0), "A3": (297.0, 420.0), "letter": (215.9, 279.4)}
 TOLERANCE_MM = 2.0
@@ -144,12 +141,12 @@ def print_pdf(
     runner: Runner = run,
     say: Callable[[str], None] = print,
 ) -> Result:
-    """Copy ``pdf`` to the PC and print it on the ``kind`` queue; raises PrintError."""
-    if kind not in QUEUES:
-        raise PrintError(f"unknown paper '{kind}' (plain, glossy, premium, holo)")
+    """Copy ``pdf`` to the PC and print it on the queue for paper ``kind``; raises PrintError."""
+    if kind not in papers.PAPERS:
+        raise PrintError(f"unknown paper '{kind}' ({', '.join(papers.PAPERS)})")
     if not pdf.is_file():
         raise PrintError(f"{pdf} not found")
-    queue = QUEUES[kind]
+    queue = papers.PAPERS[kind].queue
     with tempfile.TemporaryDirectory() as tmp:
         name = f"{pdf.stem}-portrait.pdf"
         upright = Path(tmp) / name

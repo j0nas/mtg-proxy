@@ -26,7 +26,7 @@ mtg-proxy deckbox add --name <deck id> --title "<title>" --box <box.svg> [--wind
 | `--inset` | the marks' corners' distance from the paper's edges, mm (5 on the art sheet). The marks are the 3-mark pattern with 9.4 mm legs |
 | `--target X,Y` | a proof target's centre, page mm from the top-left corner; one per target, in the order proof cuts take them |
 | `--target-size` | the proof targets' side, mm (3 when left out) |
-| `--paper` | what it printed on: `premium` (Premium Glossy 220 gsm, the box's own), `glossy` (the proxies' 135 gsm photo paper), `plain` |
+| `--paper` | what it printed on: `premium` (Premium Glossy 220 gsm, the box's own), `glossy` (the proxies' 135 gsm photo paper), `plain`. The papers, their weights and print queues are one table, `src/mtgproxy/papers.py`, that printing and the proxy sheets' cut read too |
 | `--printed` | when it printed (default: now) |
 
 It checks what it is given: each SVG reads, has something to cut and keeps it on the page, the
@@ -65,18 +65,25 @@ field is not yet. Fields this version doesn't know are kept as they are.
 From the `mtg-proxy` menu, "Cut a deck box" lists the sheets as `deckbox list` does. Pick one and
 it asks only what the sheet needs next:
 
-1. A window not cut, on a sheet not laminated: cut it now from the bare print, a dry run of that, or
-   "laminated already: cut the window open with the box". Then the stock it printed on, the print
-   paper's first.
+1. A window not cut, on a sheet not laminated: cut it now from the bare print, a dry run, a probe
+   or a diagnose of it, or "laminated already: cut the window open with the box". Then the stock it
+   printed on, the print paper's first, each with its blade.
 2. The box: what it is laminated in (Enter: an 80 µm pouch and the print paper's weight, or the
-   stock it was last cut on; "another" asks both numbers), with the blade that stock gets. Then
-   what to do: cut the box (one more pass first, once the box is cut), a proof cut on the next
-   target first, a dry run, a probe, or a diagnose.
+   stock it was last cut on; "another" asks both numbers), with the blade and score blade that
+   stock gets. Then what to do: cut the box (one more pass on this sheet first, once the box is
+   cut), a proof cut on the next target first, a dry run, a probe, or a diagnose.
+
+What to do is the proxy sheets' list from the cut menu's Options, word for word
+(`cutmenu.mode_choices`): the window leaves out the proof cut, since the sheet's targets are for
+the box, and only a 3x3 cuts some slots.
 
 Each cut is the same cut loop proxy sheets go through, for this one sheet: the sensor check, the
 proof prompt, a stop that waits for the sheet to be reloaded. After the cut the menu comes at once
 (one more pass, the blade settings, done), and the mat isn't watched for a next sheet, which would
-cut this box onto it. A stop that ends the cut says what to try next.
+cut this box onto it. A stop before anything was cut watches the mat for the sheet to come back,
+as for proxy sheets; Enter brings up its menu: try again now, a diagnose (with what to try for a
+sheet that won't register), or done. After a diagnose it watches the mat again, and the same
+menu comes back.
 
 From a script, `mtg-proxy deckbox cut NAME` does the same. NAME is the deck's id (its newest sheet)
 or a sheet's folder name from the list.
@@ -113,7 +120,7 @@ laminating.
 | Stock | Blade | Known |
 |---|---|---|
 | 220 gsm Premium Glossy (`--paper premium`) | `window` preset: force 33, speed 4, depth 3, 2 passes | cut Tatyova's window clean in one go (2026-11-11) |
-| cardstock or glossy photo paper (`--paper glossy`) | `paper` preset at force 20, depth 3, 2 passes | a guess that hasn't cut a window |
+| cardstock or glossy photo paper (`--paper glossy`) | `window-cardstock` preset: force 20, speed 5, depth 3, 2 passes | a guess that hasn't cut a window |
 | plain paper (`--paper plain`) | `paper` preset: force 10, speed 5, depth 1, 1 pass | made for 80 gsm copier paper; it probably won't cut 220 gsm through |
 
 Force 33 looked like more than paper with no film needs, but 33 is what cut Tatyova's window (the
@@ -153,7 +160,9 @@ boxes laid that way 4.5-6.7 mm right and 1.2-3.5 mm down. The cut expects the pa
 and 2.75 mm down (the margin plus 2.5 right and 0.25 up), within 1.6 mm of every one of them, and
 the sensor finds the square within a few millimetres either way and follows it without a word. On
 2026-10-28, with 3 mm expected, three boxes 1.5-2.3 mm right had every scan start on the pouch's
-band past the paper's edge and miss. For a pouch with a wider or narrower border, `--margin`.
+band past the paper's edge and miss. For a pouch with a wider or narrower border, `--margin`. These
+numbers are in `src/mtgproxy/cutting.py` (`PAPER_AT`, `POUCH_MARGIN`, `LAID_SHIFT`), beside where a
+laminated or foil 3x3 lies.
 
 ### The sensor check
 
@@ -167,7 +176,9 @@ none agrees nothing is cut. The README's Cutting section has the details.
 They are 3.5 mm dashes (134 of them at 100 cards), scored first in one pass at force 15,
 depth 3, speed 10: on Orah's and Rocco's 220 gsm boxes (2026-10-26) that cut the dashes through the
 top film and left the sheet whole. Speed 10 since Rocco's: the dashes cut as cleanly as at speed 4,
-and the pass took 43 s against 48. The depth caps how far the blade reaches.
+and the pass took 43 s against 48. The depth caps how far the blade reaches. This is the `box`
+preset's score blade: Blade settings shows and changes it with the rest of the preset
+(`mtg-proxy blade box --score-depth -1`), and a worked-out blade for another stock keeps it.
 
 ### The blade
 
@@ -222,11 +233,13 @@ too.
 
 ## Blade settings
 
-The `box` and `window` presets are in the Blade settings menu (in the `mtg-proxy` menu, the cut menu
-and after each cut) and `mtg-proxy blade box --force +1`, like the proxy sheets' presets. A change
-is saved in `data/blade.json` and every cut after takes it, the worked-out blades for other stocks
-included, since they start from the box preset as saved. Back to the built-in settings for a new
-blade.
+The `box`, `window` and `window-cardstock` presets are in the Blade settings menu (in the
+`mtg-proxy` menu, the cut menu and after each cut) and `mtg-proxy blade box --force +1`, like the
+proxy sheets' presets. The box's score blade for the folds is there too, as score force, speed and
+depth (`mtg-proxy blade box --score-force +1`). A change is saved in `data/blade.json` and every
+cut after takes it. The blade for another stock is worked out from the box preset as saved at each
+run, so more force or depth saved after a cut reaches one more pass on that same sheet. Back to the
+built-in settings for a new blade.
 
 ## Troubleshooting
 
@@ -234,18 +247,18 @@ blade.
 |---|---|
 | "The sheet lies portrait, as it comes out of the printer" | Turn it a quarter anticlockwise so the square is top-left, reload |
 | "the sheet lifts off the mat at its …" | Press that corner down, the mat on a table; retack the mat or use its other side if it won't stay |
-| Stopped after the scans, nothing cut | No scan agreed with the marks: unload, press it flat, try again; then diagnose, which reads across every mark without a scan (about 4 minutes) and says which one reads wrong |
+| Stopped after the scans, nothing cut | No scan agreed with the marks: unload, press it flat, try again; then diagnose (in the stop's menu, or `--diagnose`), which reads across every mark without a scan (about 4 minutes) and says which one reads wrong |
 | Cuts off the print at one corner | Ink near that corner's mark read as part of it: the sheet needs 4 mm of blank paper round each mark; reprint from a current workbench |
 | Cuts skewed more and more along the job | The sheet crept on the mat: a stickier mat, or tape the edges |
 | Corners still attached | One more pass; then a depth step (`mtg-proxy blade box --depth +1`); force last |
 | Laminate lifts or wrinkles while cutting | Flatten the sheet, a stickier mat; then lower speed, then lower force |
-| A fold dash cut through | The score's depth a step lower (`deckbox.BOX_SCORE`) |
-| A fold dash barely marked | The score's force a step higher (`deckbox.BOX_SCORE`), then its depth |
+| A fold dash cut through | The score's depth a step lower (`mtg-proxy blade box --score-depth -1`) |
+| A fold dash barely marked | The score's force a step higher (`mtg-proxy blade box --score-force +1`), then its depth |
 | The window piece holds on | One more pass on the window (`deckbox cut NAME --window --passes 1`) |
 
 ## What hasn't been on the machine
 
-The cardstock window blade and the glossy print's default to it; the box's fourth pass, added after
-Tatyova's box held on; every worked-out blade for a stock other than 220 gsm in 80 µm; the fold
-dashes through a film thicker than 80 µm; and the hand-over and wizard flow here, which have run in
-tests and dry runs only.
+The cardstock window blade (`window-cardstock`) and the glossy print's default to it; the box's
+fourth pass, added after Tatyova's box held on; every worked-out blade for a stock other than 220 gsm
+in 80 µm; the fold dashes through a film thicker than 80 µm; and the hand-over and wizard flow here,
+the diagnose from a stop's menu among it, which have run in tests and dry runs only.

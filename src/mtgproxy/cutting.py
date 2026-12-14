@@ -8,6 +8,8 @@ mark frame comes from the same layouts.json that placed the marks in the PDF, an
 come from the paper's preset (laminate, plain paper or foil; ``preset_for`` when a run.json gives
 the paper), each overridable by a plain flag. The operator's saved changes to a preset (a duller
 blade wants more force) live in data/blade.json and apply on top of the built-in ones (``presets``).
+The deck box (deckbox.py) cuts with presets of its own here too, so a saved change reaches every
+workflow the same way, and where each kind of sheet lies on the mat is here (``PAPER_AT``).
 
 A stop is a ``CutError`` that says how far it got (``stage``): before the machine, at the machine with
 nothing cut, or part way through the cut, with the 3x3's slots the machine is known to have finished
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import freshness, layout, tell
+from .papers import PAPERS
 from .paths import BLADE_FILE, CUT_OFFSET_FILE, ROOT
 
 
@@ -62,6 +65,16 @@ class CutError(Exception):
 
 
 @dataclass(frozen=True)
+class Score:
+    """The blade for an SVG's scored lines (cameo.geometry.SCORE): one pass before the cut, meant to
+    mark a laminated sheet's top film along each fold and leave the sheet whole."""
+
+    force: int
+    speed: int
+    depth: int
+
+
+@dataclass(frozen=True)
 class Preset:
     force: int
     speed: int
@@ -73,6 +86,9 @@ class Preset:
     # The proof cut crosses its square with an X (cameo.proof.Target.cuts); a kiss cut's proof leaves
     # it out, so the square peels off whole and shows the edge the cards will have.
     proof_cross: bool = True
+    # The blade for the sheet's scored lines, when it has its own; None: SCORE_FORCE and SCORE_DEPTH
+    # at the cut's speed.
+    score: Score | None = None
 
 
 # The presets as built in; cuts take ``presets()``, these with the operator's saved changes on top.
@@ -96,15 +112,43 @@ BUILT_IN = {
     # all stopped equally short, so the force limits it. Tatyova's box held on after 3 passes and was
     # torn out (2026-11-11), so it makes 4. Another paper or pouch gets a blade worked out from this
     # one (deckbox.laminated_blade), so a change saved here moves those too.
-    "box": Preset(force=33, speed=4, depth=6, passes=4),
+    # Its folds are 3.5 mm dashes stroked #00ff00, scored first in one pass of their own: force 15 and
+    # depth 3 cut the top film and left the sheet whole on Orah's and Rocco's 220 gsm boxes
+    # (2026-10-26), at speed 10 since Rocco's (the dashes are short, so the blade's ups and downs take
+    # most of the pass; 134 of them at speed 4 still took minutes).
+    "box": Preset(force=33, speed=4, depth=6, passes=4, score=Score(force=15, speed=10, depth=3)),
     # A deck box's window, cut from the bare 220 gsm print before laminating: the box's force and
     # speed at half its depth, 2 passes, cut Tatyova's window out clean (2026-11-11).
     "window": Preset(force=33, speed=4, depth=3, passes=2),
+    # A deck box's window on a bare print of cardstock or glossy photo paper: the paper preset's speed,
+    # deeper and firmer, two passes. A guess that has never cut a window (deckbox.plan_window says so).
+    "window-cardstock": Preset(force=20, speed=5, depth=3, passes=2),
 }
 
+# The blade an SVG's scored lines get when the preset has no score blade of its own (cut --svg with
+# --preset laminate, say): the box's force and depth, at the cut's speed.
+SCORE_FORCE = BUILT_IN["box"].score.force
+SCORE_DEPTH = BUILT_IN["box"].score.depth
+
 # What the operator can change in a preset (cutmenu.edit_blade, `mtg-proxy blade`), each in the Alpha's
-# range as `cut`'s own flags take it.
+# range as `cut`'s own flags take it, and in a preset with a score blade, that blade's too.
 BLADE_RANGES = {"force": (1, 40), "speed": (1, 30), "depth": (0, 10), "passes": (1, 8)}
+SCORE_RANGES = {"score_force": (1, 40), "score_speed": (1, 30), "score_depth": (0, 10)}
+
+
+def ranges(name: str) -> dict[str, tuple[int, int]]:
+    """The settings preset ``name`` has, each with its range: the blade's, and its score blade's."""
+    return {**BLADE_RANGES, **(SCORE_RANGES if BUILT_IN[name].score else {})}
+
+
+def setting(p: Preset, key: str) -> int:
+    """One of a preset's settings by its key in ``ranges``: 'depth', 'score_force'."""
+    return getattr(p.score, key.removeprefix("score_")) if key in SCORE_RANGES else getattr(p, key)
+
+
+def say_setting(key: str) -> str:
+    """'score force' for 'score_force': a setting as the operator reads it."""
+    return key.replace("_", " ")
 
 
 def saved_blades() -> dict[str, dict]:
@@ -119,36 +163,45 @@ def saved_blades() -> dict[str, dict]:
     for name, values in raw.items() if isinstance(raw, dict) else []:
         if name not in BUILT_IN or not isinstance(values, dict):
             continue
+        within = ranges(name)
         kept = {
             k: v
             for k, v in values.items()
-            if k in BLADE_RANGES and type(v) is int and BLADE_RANGES[k][0] <= v <= BLADE_RANGES[k][1]
+            if k in within and type(v) is int and within[k][0] <= v <= within[k][1]
         }
         if kept:
             out[name] = {**kept, "saved": str(values.get("saved", "?"))}
     return out
 
 
+def with_settings(p: Preset, values: dict) -> Preset:
+    """``p`` with ``values`` (keys of ``ranges``) in place of its own; other keys are left out."""
+    p = replace(p, **{k: v for k, v in values.items() if k in BLADE_RANGES})
+    score = {k.removeprefix("score_"): v for k, v in values.items() if k in SCORE_RANGES}
+    return replace(p, score=replace(p.score, **score)) if p.score and score else p
+
+
 def presets() -> dict[str, Preset]:
     """The presets as cuts use them: the built-in ones with the saved changes (data/blade.json) on top."""
     saved = saved_blades()
-    return {
-        n: replace(p, **{k: v for k, v in saved.get(n, {}).items() if k in BLADE_RANGES})
-        for n, p in BUILT_IN.items()
-    }
+    return {n: with_settings(p, saved.get(n, {})) for n, p in BUILT_IN.items()}
 
 
 def save_blade(name: str, **values: int) -> Preset:
-    """Save ``values`` (force, speed, depth, passes) for preset ``name`` from now on; a value equal to
-    the built-in one drops out of the file. Returns the preset as it now cuts."""
+    """Save ``values`` (force, speed, depth, passes, and score_force, score_speed, score_depth for a
+    preset with a score blade) for preset ``name`` from now on; a value equal to the built-in one
+    drops out of the file. Returns the preset as it now cuts."""
+    within = ranges(name)
     for k, v in values.items():
-        lo, hi = BLADE_RANGES[k]
+        if k not in within:
+            raise ValueError(f"{name} has no {say_setting(k)}: it scores no folds")
+        lo, hi = within[k]
         if not lo <= v <= hi:
-            raise ValueError(f"{k} {v} is outside the Cameo's {lo}-{hi}")
+            raise ValueError(f"{say_setting(k)} {v} is outside the Cameo's {lo}-{hi}")
     saved = saved_blades()
     built = BUILT_IN[name]
-    mine = {k: v for k, v in {**saved.get(name, {}), **values}.items() if k in BLADE_RANGES}
-    mine = {k: v for k, v in mine.items() if v != getattr(built, k)}
+    mine = {k: v for k, v in {**saved.get(name, {}), **values}.items() if k in within}
+    mine = {k: v for k, v in mine.items() if v != setting(built, k)}
     if mine:
         saved[name] = {**mine, "saved": datetime.date.today().isoformat()}
     else:
@@ -174,21 +227,35 @@ def _write_blades(saved: dict[str, dict]) -> None:
 
 
 def parse_blade_value(key: str, text: str, now: int) -> int:
-    """A new ``key`` (force, speed, depth or passes) as typed: a number, or +N / -N from ``now``."""
-    lo, hi = BLADE_RANGES[key]
+    """A new ``key`` (force, speed, depth, passes or a score blade's) as typed: a number, or +N / -N
+    from ``now``."""
+    lo, hi = {**BLADE_RANGES, **SCORE_RANGES}[key]
     text = text.strip()
     try:
         value = now + int(text) if text.startswith(("+", "-")) else int(text)
     except ValueError:
-        raise ValueError(f"{key} wants a number ({lo}-{hi}) or +1 / -1, got {text!r}") from None
+        raise ValueError(f"{say_setting(key)} wants a number ({lo}-{hi}) or +1 / -1, got {text!r}") from None
     if not lo <= value <= hi:
-        raise ValueError(f"{key} {value} is outside the Cameo's {lo}-{hi}")
+        raise ValueError(f"{say_setting(key)} {value} is outside the Cameo's {lo}-{hi}")
     return value
 
 
+def cut_at(force: int, speed: int, depth: int) -> str:
+    """'force 21 · speed 25 · depth 5'."""
+    return f"force {force} · speed {speed} · depth {depth}"
+
+
+def say_passes(n: int) -> str:
+    return f"{n} pass{'' if n == 1 else 'es'}"
+
+
 def blade_line(p: Preset) -> str:
-    """'force 21 · speed 25 · depth 5 · 3 passes'."""
-    return f"force {p.force} · speed {p.speed} · depth {p.depth} · {p.passes} pass{'' if p.passes == 1 else 'es'}"
+    """'force 21 · speed 25 · depth 5 · 3 passes', and for a preset with a score blade ', folds scored
+    at force 15 · speed 10 · depth 3'."""
+    line = f"{cut_at(p.force, p.speed, p.depth)} · {say_passes(p.passes)}"
+    return line + (
+        f", folds scored at {cut_at(p.score.force, p.score.speed, p.score.depth)}" if p.score else ""
+    )
 
 
 def blade_changes(name: str) -> str | None:
@@ -198,15 +265,17 @@ def blade_changes(name: str) -> str | None:
     if not saved:
         return None
     built = BUILT_IN[name]
-    changed = ", ".join(f"{k} {saved[k]} (built-in {getattr(built, k)})" for k in BLADE_RANGES if k in saved)
+    changed = ", ".join(
+        f"{say_setting(k)} {saved[k]} (built-in {setting(built, k)})" for k in ranges(name) if k in saved
+    )
     return f"{changed}, saved {saved['saved']}"
 
 
-# The sheet's paper (run.json) -> its preset when --preset isn't given.
-PRESET_FOR_PAPER = {"holo": "foil"}
-# Each preset's paper as the operator calls the sheet: "Cut a laminated 3x3", the job's headline. The
-# deck box's presets cut no 3x3, so the 3x3's paper question leaves them out.
-PAPER_WORDS = {"laminate": "laminated", "foil": "foil", "paper": "plain paper"}
+# The 3x3 sheets, by the preset that cuts each, as the operator calls them: "Cut a laminated 3x3", the
+# job's headline. A laminated sheet goes by its pouch, whatever paper is in it (glossy photo paper, or
+# plain for the test sheet); the others by their paper. The deck box's presets cut no 3x3, so the
+# 3x3's paper question leaves them out.
+SHEETS = {"laminate": "laminated", "foil": PAPERS["holo"].words, "paper": PAPERS["plain"].words}
 # What each preset cuts, for the blade settings menu.
 PRESET_WORDS = {
     "laminate": "laminated proxy sheets",
@@ -214,43 +283,82 @@ PRESET_WORDS = {
     "foil": "holographic sticker paper",
     "box": "the laminated deck box",
     "window": "a deck box's window, bare 220 gsm",
+    "window-cardstock": "a deck box's window, bare cardstock or glossy photo paper; untested",
 }
 
 
 def sheet_name(preset: str) -> str:
     """'a laminated 3x3': the 3x3 printed on the paper ``preset`` cuts."""
-    return f"a {PAPER_WORDS.get(preset, preset)} 3x3"
+    return f"a {SHEETS.get(preset, preset)} 3x3"
 
 
 def preset_for(paper: str | None) -> str:
-    """The blade a sheet printed on ``paper`` cuts with: foil for holographic sticker paper,
-    laminate for everything else (glossy sheets, and the test sheet, both laminated)."""
-    return PRESET_FOR_PAPER.get(paper or "", "laminate")
+    """The blade a sheet printed on ``paper`` (papers.PAPERS) cuts with: foil for holographic sticker
+    paper, laminate for everything else (glossy sheets, and the test sheet, both laminated)."""
+    known = PAPERS.get(paper or "")
+    return known.preset if known else "laminate"
 
 
-# Where a laminated proxy sheet's paper corner lies on the loaded mat, (right, down) mm from the
-# grid's corner, unless --paper-at says: the middle of where the cut logs found them. On 2026-10-28,
-# the first proxy sheets printed through the PC, all six 3x3 sheets lay 4.2-6.1 mm right of and
-# 0.7-3.4 mm above the grid's corner, and the placement hunted for every one, 50-160 s each; within
-# 1.1 mm right or left and 1.7 mm up or down of this, their squares' middles read ink where it looks
-# first (cameo.driver.check_placement: 2.5 mm either way). Sheets printed from the Mac (until
-# 2026-10-26) lay at the grid's corner, 5 mm off this: the hunt finds those. Plain paper
-# (--preset paper) lies on the grid's corner. A deck box's pouch lies elsewhere (deckbox.paper_at).
-LAMINATED_AT = (5.0, -1.75)
-# Where an unlaminated foil sheet is laid: 2.5 mm right of the grid's corner. On the corner itself the
-# 3x3's left marks, 3.5 mm in, leave the blank-paper readings outside them at the sensor's reach
-# (reading.HEAD_LEFT_LIMIT, 1.7 mm in on the mat): on 2026-11-15 the first foil sheet, tacked down
-# on the corner, stopped there on two of six loads, the mat going in up to 0.74 mm further left on
-# a reload.
-FOIL_AT = (2.5, 0.0)
+# --- where each kind of sheet lies on the mat --------------------------------------------------------
+# The paper's top-left corner on the loaded mat, (right, down) mm from the grid's corner, for each
+# kind of sheet, named by the preset that cuts it; --paper-at overrides. The sensor finds the sheet
+# within a few millimetres of it and follows it, and after the scan everything is measured from the
+# top-left mark. A kind not in PAPER_AT (plain paper, a deck box's bare print before laminating)
+# lies with the paper's own corner on the grid's.
+#
+# A laminated deck box lies with its whole pouch on the tack and the pouch's top-left corner on the
+# grid's: a pouch margin left on the mat's untacky border lifts, and a lifted corner misreads its
+# mark. The pouch reaches about POUCH_MARGIN past the paper, so the paper's corner lies that far right
+# of and below the grid's, and then LAID_SHIFT further: with the margin at 3, the boxes the cut logs
+# located from 2026-10-26 to 28 lay 4.5-6.7 mm right and 1.2-3.5 mm down, and their middle puts each
+# within 1.6 mm of where the cut reads first (the square's middle reads ink 2.5 mm either way).
+POUCH_MARGIN = 3.0
+LAID_SHIFT = (2.5, -0.25)
 
-# The blade for an SVG's scored lines (cameo.geometry.SCORE): one pass before the cut, meant to mark
-# a laminated sheet's top film along each fold and leave the sheet whole. On the 220 gsm deck box in
-# an 80 µm pouch, force 15 and depth 3 cut the fold dashes through the top film and left the sheet
-# whole (Orah and Rocco, 2026-10-26; the deck box scores at speed 10, deckbox.SCORE_SPEED). The
-# speed is the cut's unless --score-speed says otherwise.
-SCORE_FORCE = 15
-SCORE_DEPTH = 3
+
+def pouch_at(margin: float = POUCH_MARGIN) -> tuple[float, float]:
+    """Where a pouch laid with its corner on the grid's has its paper's corner, (right, down) mm from
+    the grid's, ``margin`` the pouch's reach past the paper (deckbox cut --margin)."""
+    return round(margin + LAID_SHIFT[0], 3), round(margin + LAID_SHIFT[1], 3)
+
+
+PAPER_AT = {
+    # A laminated 3x3: the middle of where the cut logs found them. On 2026-10-28, the first proxy
+    # sheets printed through the PC, all six 3x3 sheets lay 4.2-6.1 mm right of and 0.7-3.4 mm above
+    # the grid's corner, and the placement hunted for every one, 50-160 s each; within 1.1 mm right or
+    # left and 1.7 mm up or down of this, their squares' middles read ink where it looks first
+    # (cameo.driver.check_placement: 2.5 mm either way). Sheets printed from the Mac (until
+    # 2026-10-26) lay at the grid's corner, 5 mm off this: the hunt finds those.
+    "laminate": (5.0, -1.75),
+    # An unlaminated foil 3x3, laid 2.5 mm right of the grid's corner. On the corner itself the 3x3's
+    # left marks, 3.5 mm in, leave the blank-paper readings outside them at the sensor's reach
+    # (reading.HEAD_LEFT_LIMIT, 1.7 mm in on the mat): on 2026-11-15 the first foil sheet, tacked down
+    # on the corner, stopped there on two of six loads, the mat going in up to 0.74 mm further left on
+    # a reload.
+    "foil": (2.5, 0.0),
+    # A laminated deck box, its pouch's corner on the grid's (above).
+    "box": pouch_at(),
+}
+
+
+def paper_at(preset: str) -> tuple[float, float]:
+    """Where the sheet ``preset`` cuts lies, (right, down) mm from the grid's corner (``PAPER_AT``)."""
+    return PAPER_AT.get(preset, (0.0, 0.0))
+
+
+def blade_settings(p: Preset) -> dict[str, int | None]:
+    """A preset's blade as CutOptions takes it: force, speed, depth, passes and the score blade's,
+    SCORE_FORCE and SCORE_DEPTH at the cut's speed (None) for a preset without one."""
+    s = p.score
+    return {
+        "force": p.force,
+        "speed": p.speed,
+        "depth": p.depth,
+        "passes": p.passes,
+        "score_force": s.force if s else SCORE_FORCE,
+        "score_speed": s.speed if s else None,
+        "score_depth": s.depth if s else SCORE_DEPTH,
+    }
 
 
 @dataclass
@@ -292,10 +400,8 @@ class CutOptions:
     proof_blade: tuple[int, int, int] | None = None  # (force, speed, depth); None = cameo.proof.BLADE
     proof_cross: bool = True  # an X across each proof square as well as its edge
     scan_starts: list[tuple[float, float]] | None = None  # (top, left) mm; None = the driver's defaults
-    paper_at: tuple[float, float] = (
-        0.0,
-        0.0,
-    )  # (right, down) mm: the paper's corner from the grid's (cli: LAMINATED_AT)
+    # (right, down) mm: the paper's corner from the grid's (cli.cut_flow: the preset's, PAPER_AT)
+    paper_at: tuple[float, float] = (0.0, 0.0)
     printed_marks: dict | None = None  # run.json's marks: what the sheet printed, compared with the layout
     # The SVG's scored lines (cameo.geometry.SCORE), cut first in one pass; False leaves them out.
     scores: bool = True
@@ -555,14 +661,14 @@ def run_cut(o: CutOptions) -> int:
         + f"{frame.inset:g} mm"
         + ("" if frame.inset_y is None else f", {frame.inset_y:g} mm top and bottom")
         + f", {frame.width:g} x {frame.height:g} mm apart, {frame.length:g} x {frame.thickness:g} mm)",
-        f"force {o.force} · speed {o.speed} · depth {o.depth} · passes {o.passes}"
+        f"{cut_at(o.force, o.speed, o.depth)} · {say_passes(o.passes)}"
         + (", pass by pass" if o.pass_by_pass else "")
         + f" · offset x={bias[0]:g}mm y={bias[1]:g}mm · via {via}",
     ]
     if job.scores:
         b = job.score_blade
         settings.append(
-            f"{len(job.scores)} scored line(s) first: force {b.force} · speed {b.speed} · depth {b.depth} · one pass"
+            f"{len(job.scores)} scored line(s) first: {cut_at(b.force, b.speed, b.depth)} · one pass"
         )
     settings.append(f"scan starts at ({top:g}, {left:g}) mm, {origin}{follows}{more}")
     # One log per run: a batch of sheets used to overwrite it, losing the runs before a bad one.
@@ -589,7 +695,7 @@ def run_cut(o: CutOptions) -> int:
         tell.line(
             f"A proof cut comes first, on target {first.number}",
             detail=f"proof: {len(targets)} target(s) left on the sheet, {first.size:g} mm, the first at "
-            f"{first.x:g}, {first.y:g} mm; each cut one pass at force {b.force} · speed {b.speed} · depth {b.depth}",
+            f"{first.x:g}, {first.y:g} mm; each cut one pass at {cut_at(b.force, b.speed, b.depth)}",
         )
     if o.dry_run and not (o.probe or o.sense or o.diagnose):
         tell.line(
@@ -744,7 +850,7 @@ def headline(o: CutOptions, name: str, what: str, scored: bool) -> str:
         b = BUILT_IN[preset]
         built = (b.force, b.speed, b.depth) == (o.force, o.speed, o.depth)
         blade = f"{preset} blade" if built else f"{preset} blade as saved, {at}"
-    passes = "1 pass" if o.passes == 1 else f"{o.passes} passes"
+    passes = say_passes(o.passes)
     extra = (", pass by pass" if o.pass_by_pass else "") + (", folds scored first" if scored else "")
     job = f"{name}: {what}" if o.dry_run else f"{name}, sheet {o.sheet}: {what}"
     return f"{'Dry run of' if o.dry_run else 'Cutting'} {job}, {blade}, {passes}{extra}"

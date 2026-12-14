@@ -12,11 +12,13 @@ Each ``add`` is one printed sheet, in its own folder under output/deck-boxes nam
 workbench can't change how a printed sheet cuts, and sheet.json, which says what the sheet is and
 how far it has got (``Sheet``). A reprint is a new ``add``, with every proof target uncut.
 
-Blades: the box cuts with the ``box`` preset on the stock it was found on, 220 gsm in an 80 µm
-pouch, and with a blade worked out from that preset on any other (``laminated_blade``); the
-window cuts with the ``window`` preset on the bare 220 gsm print (``window_blade``). Both are
+Blades: the box cuts with the ``box`` preset, its folds scored by the preset's score blade, on the
+stock it was found on, 220 gsm in an 80 µm pouch, and with a blade worked out from that preset on
+any other (``laminated_blade``, worked out again at each run so a change saved between runs
+applies). The window cuts with the preset of the bare print's stock (``WINDOW_STOCKS``). All are
 cutting presets, so a change saved for a dull blade (the Blade settings menu, ``mtg-proxy blade
-box --force +1``) moves them as it moves the proxy sheets'.
+box --force +1``) moves them as it moves the proxy sheets'. Where the sheet lies on the mat is
+cutting.PAPER_AT's, beside the proxy sheets', and the papers are papers.PAPERS.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import cutting
+from .papers import PAPERS
 from .paths import deck_boxes
 
 SHEET_FILE = "sheet.json"
@@ -52,40 +55,13 @@ LEG_MM = 9.4
 INSET_RANGE = (3.0, 30.0)  # cut --reg-inset's
 TARGET_SIZE_RANGE = (1.0, 10.0)  # cut --proof-target-size's
 SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-
-# The papers the workbench prints on (print --paper), and what each weighs: plain copier paper,
-# the proxies' glossy photo paper, Epson Premium Glossy (the deck box's own).
-PRINT_PAPERS = ("plain", "glossy", "premium")
-PAPER_GSM = {"plain": 80, "glossy": 135, "premium": 220}
-PAPER_WORDS = {"plain": "plain paper", "glossy": "glossy photo paper", "premium": "Premium Glossy"}
-
-# --- where the sheet lies on the mat ----------------------------------------------------------------
-# A laminated sheet goes on the mat with the whole pouch on the tack and the pouch's top-left corner
-# on the grid's: a pouch margin left on the mat's untacky border lifts, and a lifted corner misreads
-# its mark. The pouch reaches about POUCH_MARGIN past the paper, so the paper's corner lies that far
-# right of and below the grid's, and then LAID_SHIFT further: with the margin at 3, the boxes the cut
-# logs located from 2026-10-26 to 28 lay 4.5-6.7 mm right and 1.2-3.5 mm down, and their middle puts
-# each within 1.6 mm of where the cut reads first (the square's middle reads ink 2.5 mm either way).
-# The bare print (the window cut) lies with the paper's own corner on the grid's.
-POUCH_MARGIN = 3.0
+# How far the pouch may reach past the paper (--margin; cutting.POUCH_MARGIN is its usual reach).
 MARGIN_RANGE = (0.0, 8.0)
-LAID_SHIFT = (2.5, -0.25)
-
-
-def paper_at(margin: float = POUCH_MARGIN) -> tuple[float, float]:
-    """Where a laminated sheet's paper corner lies, (right, down) mm from the grid's (cut --paper-at)."""
-    return round(margin + LAID_SHIFT[0], 3), round(margin + LAID_SHIFT[1], 3)
 
 
 # --- the box's blade -------------------------------------------------------------------------------
-# The folds are 3.5 mm dashes stroked #00ff00, scored first in one pass of their own: force 15 and
-# depth 3 cut the top film and left the sheet whole on Orah's and Rocco's 220 gsm boxes
-# (2026-10-26), at speed 10 since Rocco's (the dashes are short, so the blade's ups and downs take
-# most of the pass; 134 of them at speed 4 still took minutes). The outline and slits then get the
-# full blade, the ``box`` preset (cutting.BUILT_IN).
-BOX_SCORE = {"score_force": 15, "score_depth": 3, "score_speed": 10}
-
-
+# The ``box`` preset (cutting.BUILT_IN): its score blade scores the folds first, in one pass of their
+# own, then the outline and slits get the full blade.
 @dataclass(frozen=True)
 class Laminated:
     """A laminated sheet's stock: the paper's weight and the thickness of each of the pouch's films."""
@@ -114,16 +90,13 @@ def sandwich_mm(s: Laminated) -> float:
 
 @dataclass(frozen=True)
 class Blade:
-    force: int
-    speed: int
-    depth: int
-    passes: int
+    preset: cutting.Preset  # the box preset, its depth and passes worked out for the stock
     sandwich: float  # mm
     measured: bool  # the stock the box preset was found on
     beyond: bool  # past what the AutoBlade cuts through
 
     def line(self) -> str:
-        return cutting.blade_line(cutting.Preset(self.force, self.speed, self.depth, self.passes))
+        return cutting.blade_line(self.preset)
 
 
 def laminated_blade(stock: Laminated, base: cutting.Preset | None = None) -> Blade:
@@ -131,22 +104,18 @@ def laminated_blade(stock: Laminated, base: cutting.Preset | None = None) -> Bla
     included) on BOX_STOCK. Force limits the cut (at force 20, depths 7-9 all stopped short), so
     another stock keeps the force and speed; a thicker one gets the passes the base's rate per pass
     needs, and a depth step for each 0.1 mm more so the blade reaches the bottom film; a thinner one
-    keeps the passes at a shallower depth. Only BOX_STOCK is measured: anything else is this
-    extrapolation, and its first cut wants a corner lifted before the mat comes out."""
+    keeps the passes at a shallower depth. The score blade stays the preset's. Only BOX_STOCK is
+    measured: anything else is this extrapolation, and its first cut wants a corner lifted before
+    the mat comes out."""
     base = base or cutting.presets()["box"]
     t, t0 = sandwich_mm(stock), sandwich_mm(BOX_STOCK)
-    pass_mm = t0 / base.passes
-    passes = min(8, max(base.passes, math.ceil(t / pass_mm - 1e-9)))
-    depth = min(10, max(1, base.depth + math.floor((t - t0) / 0.1 + 0.5)))
-    return Blade(
-        force=base.force,
-        speed=base.speed,
-        depth=depth,
-        passes=passes,
-        sandwich=t,
-        measured=stock == BOX_STOCK,
-        beyond=t >= SHORT_MM - 0.01,
-    )
+    measured = stock == BOX_STOCK
+    if not measured:
+        pass_mm = t0 / base.passes
+        passes = min(8, max(base.passes, math.ceil(t / pass_mm - 1e-9)))
+        depth = min(10, max(1, base.depth + math.floor((t - t0) / 0.1 + 0.5)))
+        base = replace(base, depth=depth, passes=passes)
+    return Blade(base, sandwich=t, measured=measured, beyond=t >= SHORT_MM - 0.01)
 
 
 def blade_notes(b: Blade) -> list[str]:
@@ -159,40 +128,42 @@ def blade_notes(b: Blade) -> list[str]:
         ]
     if not b.measured:
         return [
-            f"{b.line()} for a {b.sandwich:.2f} mm sandwich is worked out from 220 gsm in 80 µm and "
-            "has never cut: lift a corner before you unload, and one more pass if it holds on."
+            f"{cutting.blade_line(replace(b.preset, score=None))} for a {b.sandwich:.2f} mm sandwich is "
+            "worked out from 220 gsm in 80 µm and has never cut: lift a corner before you unload, and one "
+            "more pass if it holds on."
         ]
     return []
 
 
 # --- the window's blade ------------------------------------------------------------------------------
 # The window is cut from the bare print before laminating, so the two films seal to each other
-# across the hole. The stock it is cut on: the ``window`` preset for 220 gsm Premium Glossy (cut
-# Tatyova's window out clean, 2026-11-11); the ``paper`` preset for plain paper (made for 80 gsm, it
-# probably won't cut 220 gsm through); cardstock (and glossy photo paper) deeper and firmer than the
-# paper preset, two passes, a guess that hasn't cut a window.
-WINDOW_STOCKS = ("220", "cardstock", "paper")
-WINDOW_STOCK_FOR = {"premium": "220", "glossy": "cardstock", "plain": "paper"}
+# across the hole. Each stock it is cut on has a cutting preset: ``window`` for 220 gsm Premium
+# Glossy (cut Tatyova's window out clean, 2026-11-11); ``window-cardstock`` for cardstock and glossy
+# photo paper, a guess that hasn't cut a window; ``paper`` for plain paper (made for 80 gsm, it
+# probably won't cut 220 gsm through).
+_premium, _glossy, _plain = PAPERS["premium"], PAPERS["glossy"], PAPERS["plain"]
+WINDOW_STOCKS = {"220": "window", "cardstock": "window-cardstock", "paper": "paper"}
 STOCK_WORDS = {
-    "220": "220 gsm Premium Glossy",
-    "cardstock": "cardstock or glossy photo paper",
-    "paper": "plain paper",
+    "220": f"{_premium.gsm} gsm {_premium.words}",
+    "cardstock": f"cardstock or {_glossy.words}",
+    "paper": _plain.words,
 }
-CARDSTOCK = {"force": 20, "depth": 3, "passes": 2}  # on the paper preset
+# The papers the workbench prints a box on (deckbox add --paper), and the stock each one's bare print is.
+WINDOW_STOCK_FOR = {"premium": "220", "glossy": "cardstock", "plain": "paper"}
+BOX_PAPERS = tuple(n for n in PAPERS if n in WINDOW_STOCK_FOR)
 
 
-def window_blade(stock: str) -> tuple[str, dict]:
-    """The window cut's preset on ``stock`` and the flags given over it."""
+def window_preset(stock: str) -> str:
+    """The cutting preset the window cuts with on ``stock``."""
     if stock not in WINDOW_STOCKS:
         raise DeckBoxError(f"the window's stock is one of {', '.join(WINDOW_STOCKS)}, got {stock!r}")
-    return {"220": ("window", {}), "cardstock": ("paper", CARDSTOCK), "paper": ("paper", {})}[stock]
+    return WINDOW_STOCKS[stock]
 
 
 def window_line(stock: str) -> str:
     """'force 33 · speed 4 · depth 3 · 2 passes, the window blade': how the window cuts on ``stock`` now."""
-    preset, over = window_blade(stock)
-    line = cutting.blade_line(replace(cutting.presets()[preset], **over))
-    return line if over else f"{line}, the {preset} blade"
+    preset = window_preset(stock)
+    return f"{cutting.blade_line(cutting.presets()[preset])}, the {preset} blade"
 
 
 # --- times ---------------------------------------------------------------------------------------------
@@ -291,8 +262,9 @@ class Sheet:
 
     def stock(self) -> Laminated:
         """The box's stock: as last cut, else the print paper's weight in the usual 80 µm pouch."""
+        printed = PAPERS.get(self.paper)
         return Laminated(
-            self.paper_gsm or PAPER_GSM.get(self.paper, BOX_STOCK.paper_gsm),
+            self.paper_gsm or (printed and printed.gsm) or BOX_STOCK.paper_gsm,
             self.laminate_um or BOX_STOCK.laminate_um,
         )
 
@@ -451,8 +423,8 @@ def add(
     title = title.strip()
     if not title or "\n" in title or len(title) > 200:
         raise DeckBoxError("--title wants the box's title on one line")
-    if paper not in PRINT_PAPERS:
-        raise DeckBoxError(f"--paper is one of {', '.join(PRINT_PAPERS)}, got {paper!r}")
+    if paper not in BOX_PAPERS:
+        raise DeckBoxError(f"--paper is one of {', '.join(BOX_PAPERS)}, got {paper!r}")
     lo, hi = INSET_RANGE
     if not (math.isfinite(inset) and lo <= inset <= hi):
         raise DeckBoxError(
@@ -536,21 +508,13 @@ def handed_over_line(s: Sheet) -> str:
 # --- cutting it ----------------------------------------------------------------------------------------
 @dataclass
 class Plan:
-    """One cut on a sheet: cli.cut_flow's arguments, and what to tell the operator first."""
+    """One cut on a sheet: cli.cut_flow's arguments, the notes the operator reads first among them,
+    and what the sheet's recorder keeps of it."""
 
     stage: str  # "window" or "box"
     flow: dict
-    notes: list[str] = field(default_factory=list)
     open_window: bool = False
     stock: Laminated | None = None
-    blade: Blade | None = None  # the box's, whose notes (blade_notes) come before the notes
-
-    def all_notes(self) -> list[str]:
-        return [*(blade_notes(self.blade) if self.blade else []), *self.notes]
-
-
-def _modes(dry_run: bool, probe: bool, diagnose: bool) -> dict:
-    return {"dry_run": dry_run, "probe": probe, "diagnose": diagnose}
 
 
 def plan_window(
@@ -560,36 +524,40 @@ def plan_window(
     dry_run: bool = False,
     probe: bool = False,
     diagnose: bool = False,
+    proof: bool = False,
 ) -> Plan:
-    """The window cut, on the bare print: the paper's own corner on the grid's, no proof cut (the
-    sheet's targets are for the box, after laminating), the blade for the paper it is printed on."""
+    """The window cut, on the bare print: the paper's own corner on the grid's (cutting.PAPER_AT has
+    no bare print), no proof cut (the sheet's targets are for the box, after laminating), the preset
+    of the stock it is printed on."""
     if not s.window:
         raise DeckBoxError(f"{s.title} has no window to cut")
+    if proof:
+        raise DeckBoxError("the window has no proof cut: the sheet's proof targets are for the box")
     if is_done(s.laminated) and not is_done(s.window_cut):
         raise DeckBoxError(
             f"{s.title} is laminated already: its window is cut open with the box (--open-window), "
             "through the laminate, with no film across it"
         )
     stock = stock or WINDOW_STOCK_FOR.get(s.paper, "220")
-    preset, over = window_blade(stock)
+    notes = []
+    if stock == "cardstock":
+        notes.append(
+            f"The window on {STOCK_WORDS[stock]} ({window_line(stock)}) is a guess that hasn't cut a "
+            "window: lift a corner of the window piece before you unload."
+        )
     flow = {
         "svg": _stage_svg(s, "window"),
         "no_run": True,
         "reg_inset": s.inset,
-        "preset": preset,
-        "paper_at": "0,0",
-        **over,
-        **_modes(dry_run, probe, diagnose),
+        "preset": window_preset(stock),
+        "notes": notes,
+        "dry_run": dry_run,
+        "probe": probe,
+        "diagnose": diagnose,
     }
     if passes:
         flow["passes"] = passes
-    notes = []
-    if stock == "cardstock":
-        notes.append(
-            f"The window on cardstock or glossy photo paper ({window_line(stock)}) is a guess that hasn't "
-            "cut a window: lift a corner of the window piece before you unload."
-        )
-    return Plan("window", flow, notes)
+    return Plan("window", flow)
 
 
 def plan_box(
@@ -597,17 +565,19 @@ def plan_box(
     stock: Laminated | None = None,
     proof: bool = False,
     open_window: bool = False,
-    margin: float = POUCH_MARGIN,
+    margin: float = cutting.POUCH_MARGIN,
     passes: int | None = None,
     dry_run: bool = False,
     probe: bool = False,
     diagnose: bool = False,
 ) -> Plan:
     """The box cut, laminated: the whole pouch on the tack with its corner on the grid's (``margin``
-    the pouch's reach past the paper), the folds scored first, then the box blade for its stock.
-    ``open_window``: the window, not cut before laminating, is cut through the laminate with the box.
-    ``proof``: a proof cut on the first target no earlier cut on this sheet traced. ``passes``: one
-    more pass on a box cut already, the scored folds left as they are."""
+    the pouch's reach past the paper), the folds scored first, then the box blade for its stock,
+    worked out from the box preset at each run (the flow's ``blade``), so a change saved in the blade
+    settings after a cut reaches one more pass. ``open_window``: the window, not cut before
+    laminating, is cut through the laminate with the box. ``proof``: a proof cut on the first target
+    no earlier cut on this sheet traced. ``passes``: one more pass on a box cut already, the scored
+    folds left as they are."""
     if open_window and not s.window:
         raise DeckBoxError(f"{s.title} has no window to cut open")
     if open_window and is_done(s.window_cut) and not s.window_open:
@@ -628,22 +598,26 @@ def plan_box(
         )
     if not (math.isfinite(margin) and MARGIN_RANGE[0] <= margin <= MARGIN_RANGE[1]):
         raise DeckBoxError(f"--margin wants the pouch's reach past the paper, 0-8 mm, got {margin:g}")
-    blade = laminated_blade(stock)
-    right, down = paper_at(margin)
+
+    def blade() -> cutting.Preset:
+        return laminated_blade(stock).preset
+
+    right, down = cutting.pouch_at(margin)
+    notes = blade_notes(laminated_blade(stock))
     flow = {
         "svg": _stage_svg(s, "box", open_window),
         "no_run": True,
         "reg_inset": s.inset,
         "preset": "box",
+        "blade": blade,
         "paper_at": f"{right:g},{down:g}",
-        **BOX_SCORE,
-        **_modes(dry_run, probe, diagnose),
+        "notes": notes,
+        "dry_run": dry_run,
+        "probe": probe,
+        "diagnose": diagnose,
     }
-    if not blade.measured:  # the preset's own blade otherwise, so a change saved mid-batch applies
-        flow.update(force=blade.force, speed=blade.speed, depth=blade.depth, passes=blade.passes)
     if passes:
         flow.update(passes=passes, no_scores=True)
-    notes = []
     if open_window:
         notes.append(
             "The window is cut through the laminate with the box: an open window, no film across it."
@@ -670,7 +644,7 @@ def plan_box(
             proof_target_size=s.target_size,
             proof_from=s.proof_targets_used,
         )
-    return Plan("box", flow, notes, open_window, stock, blade)
+    return Plan("box", flow, open_window, stock)
 
 
 def _stage_svg(s: Sheet, stage: str, open_window: bool = False) -> Path:

@@ -116,7 +116,7 @@ class Frame:
     inset_y: float | None = None  # from the top and bottom edges, when it differs from inset (3x3)
     # (right, down) mm from the mat grid's corner to the paper's top-left corner (--paper-at): where
     # the sheet is expected, and once the placement found it, where it lies. A laminated sheet sits
-    # where the cut logs put such sheets (cutting.LAMINATED_AT; the deck box passes its own).
+    # where the cut logs put such sheets (cutting.PAPER_AT, a deck box's pouch beside a 3x3's).
     paper_at: tuple[float, float] = (0.0, 0.0)
     targets: tuple[Target, ...] = ()
     run_up: tuple[float, float] = (0.0, 0.0)

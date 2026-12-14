@@ -67,7 +67,7 @@ class BuildOptions:
 
     @property
     def paper(self) -> str:
-        """The printing.QUEUES key this run's sheets are for, recorded in run.json."""
+        """The paper this run's sheets are for (a papers.PAPERS key), recorded in run.json."""
         return "plain" if self.test_mode else "holo" if self.foil else "glossy"
 
     def recorded(self) -> dict:

@@ -125,6 +125,33 @@ box cuts run through `cut_flow` here, the sheet's sheet.json keeps what is cut a
 used (from the cut's own options, not its output), and the box and window blades are presets beside
 the proxy sheets', under the same Blade settings.
 
+The same day, a review of the move found the deck box still keeping its own copy of cut settings
+inside mtg-proxy, the same class one level down: one setting or behaviour defined per workflow, so
+a change reached one workflow and not the other.
+
+- **A blade change saved after a cut didn't reach one more pass on a box of another stock.** The
+  box's blade for anything but 220 gsm in 80 µm was worked out when the cut was planned and handed
+  to the cut loop as fixed flags, and flags win over the saved preset. The 3x3 sheets and the
+  measured stock took the change; this didn't. Now the plan hands the loop how to work the blade
+  out (`blade`), and the loop asks it again after the blade settings change, as it asks the preset.
+- **The fold score and the cardstock window couldn't be adjusted.** The score blade (force 15,
+  speed 10, depth 3) and the cardstock window (the paper preset at force 20, depth 3, 2 passes)
+  went in as flags, out of Blade settings' reach, and the cardstock flags overrode a saved paper
+  blade. The score blade is now part of the `box` preset and the cardstock window a preset of its
+  own (`window-cardstock`), both in Blade settings.
+- **What to try for a sheet that won't register, and diagnose, were the deck box's alone**, in the
+  wizard; the menus of what a cut can do were two lists in different words; the print papers were
+  in three tables; where a pouch lies on the mat was in two modules. Each is one now, read by both
+  workflows: `cutmenu.MODES` and the stop menu, `papers.PAPERS`, `cutting.PAPER_AT`.
+- **Checking the new `blade` options by hand wrote the operator's data/blade.json.** Tests point
+  `cutting.BLADE_FILE` elsewhere (tests/conftest.py); a command run from the checkout doesn't. The
+  saved box change was reset at once and the file is as it was. Check a command that saves
+  settings through a test, or with the file's path patched, never against the checkout.
+
+The lesson: when a job moves into a program, move its settings into the program's own places for
+them (the presets, the menus, the tables), not beside them. A test that saves a blade change and
+then runs each workflow's next cut shows whether a setting lives once: run it for every workflow.
+
 The deck box's earlier cut encounters, from the workbench's notes, for whoever cuts the next one:
 
 - **Force 20 stopped short whatever the depth** (Aminatou, the first box on 220 gsm, 2026-10-26).
@@ -143,7 +170,7 @@ The deck box's earlier cut encounters, from the workbench's notes, for whoever c
 - **Boxes laid with the pouch's corner on the grid's lay further right than expected** (2026-10-28):
   4.5-6.7 mm right and 1.2-3.5 mm down against the 3 mm the pouch's margin gives, and three scans
   started on the pouch's band and missed. The cut now expects 5.5 right and 2.75 down
-  (`deckbox.paper_at`), within 1.6 mm of every one.
+  (`deckbox.paper_at`, now `cutting.pouch_at`), within 1.6 mm of every one.
 - **A 125 µm pouch is past the AutoBlade** (Gisa, 2026-11-01, above): six passes at force 33 left
   the bottom film whole, and force 38 skipped. The box blade warns from a 0.47 mm sandwich on.
 
@@ -304,7 +331,7 @@ All nine cards cut on the first full run, but on the way:
   the mat goes in a few tenths of a millimetre differently each time. Laminated sheets lie about 5 mm
   right, in their pouch, and never came near it. The 17.5 mm head limit stays: past it the head may
   hit the frame and lose its place. Changed: a foil sheet is expected 2.5 mm right of the grid's
-  corner (`cutting.FOIL_AT`), and the cut notes say to lay it there.
+  corner (`cutting.FOIL_AT`, now `cutting.PAPER_AT["foil"]`), and the cut notes say to lay it there.
 - **A bleak traceback when the Mac's Bluetooth was off.** Now a plain message that says to switch it on
   (`blueutil -p 1`) or use `--usb`.
 - **Ink flaked a little along the cards' edges** at Silhouette Studio's holographic sticker setting,
