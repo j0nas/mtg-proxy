@@ -533,6 +533,14 @@ def test_glare_added_to_ink_and_paper_moves_neither_a_leg_nor_the_square(glare):
     assert survey.own_square_side(square, 2.3, square(2.3)) == pytest.approx(2.5, abs=0.02)
 
 
+@pytest.mark.parametrize("rise", [40, 60])
+def test_glare_rising_across_a_leg_hardly_moves_it(rise):
+    # each edge halfway between the leg's middle and the paper on its own side: glare rising 60 levels a
+    # millimetre moves a leg 0.007 mm, where one paper line from side to side moved it 0.08 mm
+    got = survey.own_line(row([(0.0, 1.0)], 400, glare=lambda t: rise * t), 0.5)
+    assert got is not None and got.centre == pytest.approx(0.5, abs=0.015)
+
+
 @pytest.mark.parametrize(("depth", "found"), [(45, True), (35, False)])
 def test_a_line_stands_out_by_a2_contrast_levels_however_bright_the_paper(depth, found):
     # sensing.A2_CONTRAST (40): a line whose darkest reading stands that far under the paper beside it is
@@ -577,6 +585,29 @@ def test_a_leg_measured_from_a_reading_off_its_middle_is_measured_again_about_it
         assert got is not None and got.centre == pytest.approx(0.5, abs=0.012)
 
 
+def test_a_place_that_gave_no_reading_on_the_way_to_an_edge_leaves_it_unknown():
+    r = survey.Row(lambda t: None if t == -0.3 else (100 if t > 0 else 500))
+    r(-0.3)  # read before, by a search, and gave nothing
+    assert survey.crossing(r, 0.5, -0.75, lambda _u: 300, survey.GAP) is None
+
+
+def test_a_first_look_on_blank_paper_gives_up_after_two_readings():
+    # the paper 6 mm on stands under A2_CONTRAST over the first look (a few levels, a slope of the film)
+    n = []
+    read = row([], 560, slope=0.002)
+    assert survey.own_square_side(lambda t: n.append(t) or read(t), 0.0, read(0.0)) is None
+    assert len(n) == 1
+
+
+@pytest.mark.parametrize("start", [0.5, 4.5])
+def test_the_square_measured_two_millimetres_off_its_middle_moves_to_it_from_its_one_edge(start):
+    # Two millimetres off, one side's two readings both lie on the square, and that side has no edge:
+    # the middle moves to where the other side's edge and the square's size put it, and the square is
+    # measured again there
+    read = row([(0.0, 5.0)], 560, sigma=0.6)
+    assert survey.own_square(read, start) == pytest.approx(2.5, abs=0.02)
+
+
 def test_an_edge_at_zero_is_an_edge():
     # until 2026-12-14 a crossing at 0.0 mm counted as none (``crossing(...) or e_lo``)
     r = survey.Row(lambda t: {0.25: 100, 0.0: 300, -0.25: 500}[t])
@@ -612,7 +643,7 @@ def test_a_band_against_the_squares_near_edge_is_no_square():
 
 
 @pytest.mark.parametrize(
-    "marks", [[(-20.0, 20.0)], [(0.0, 3.5)], [(0.0, 6.5)]], ids=["runs on", "3.5 mm", "6.5 mm"]
+    "marks", [[(-20.0, 20.0)], [(0.0, 4.0)], [(0.0, 6.0)]], ids=["runs on", "4 mm", "6 mm"]
 )
 def test_ink_that_isnt_the_squares_width_is_no_square(marks):
     # a pouch's band or a card runs on; survey.SQUARE_WIDTH: 4.4-5.9 mm at halfway, 5.15 printed

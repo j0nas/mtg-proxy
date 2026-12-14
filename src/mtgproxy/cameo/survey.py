@@ -35,9 +35,9 @@ offset both move from patch to patch and from load to load: gain by x0.4 to x1.5
 to ink and paper alike (Kelsien's square read 335 beside paper clipped at 616 on 2026-12-14, an ink
 share of 0.54 or more where even film reads 0.17). So nothing here judges an a2 reading against a fixed
 level, a share of paper, or one reading taken elsewhere: every edge lies where the readings cross halfway
-between the ink and the paper read either side of it, a few tenths of a millimetre away on the same load,
-and a reading stands out only by A2_CONTRAST levels over the paper beside it (``own_line``, ``own_search``,
-``own_square_side``). Each mark is measured again from where its first measure put it until the readings
+between the ink and the paper read beside it, a millimetre or so away on the same load, and a reading
+stands out only by A2_CONTRAST levels under the paper beside it (``own_line``, ``own_search``,
+``own_square``). Each mark is measured again from where its first measure put it until the readings
 it is measured from sit on its ink and its paper, so where a search started doesn't move it.
 """
 
@@ -437,12 +437,13 @@ def crossing(
 def own_line(read: Callable[[float], int | None] | Row, t: float) -> Line | None:
     """The line through or near ``t`` on the debug sensor (a2): the reading at its middle and the paper
     OWN_SIDE either side, and each edge where the readings cross halfway between that middle and the
-    paper, its level running in a line from one side to the other, so that a sheet reading brighter on
-    one side moves neither edge. Measured again about the middle that gives until it moves under
-    RECENTRE, at most LINE_PASSES times: a middle reading a quarter of a millimetre off puts one side's
-    paper in the line's blur. None when the paper on either side stands under A2_CONTRAST over the
-    middle (nothing stands out there) or under BALANCE of the other side's, an edge isn't found, a
-    reading is unknown, or it won't settle."""
+    paper on its own side, so that glare or a sheet reading brighter on one side hardly moves it: glare
+    rising 60 levels a millimetre across a leg moves it 0.007 mm, where a paper line from side to side,
+    with the one ink reading for both edges, moved it 0.08 mm. Measured again about the middle that gives
+    until it moves under RECENTRE, at most LINE_PASSES times: a middle reading a quarter of a millimetre
+    off puts one side's paper in the line's blur. None when the paper on either side stands under
+    A2_CONTRAST over the middle (nothing stands out there) or under BALANCE of the other side's, an edge
+    isn't found, a reading is unknown, or it won't settle."""
     row = read if isinstance(read, Row) else Row(read)
     c = t
     for _ in range(LINE_PASSES):
@@ -452,11 +453,8 @@ def own_line(read: Callable[[float], int | None] | Row, t: float) -> Line | None
         if min(a, b) - m < sensing.A2_CONTRAST or min(a, b) - m < BALANCE * (max(a, b) - m):
             return None
 
-        def cut(u: float, a: int = a, b: int = b, c: float = c, m: int = m) -> float:
-            return (a + (b - a) * (u - c + OWN_SIDE) / (2 * OWN_SIDE) + m) / 2
-
-        lo = crossing(row, c, c - OWN_SIDE, cut, GAP)
-        hi = crossing(row, c, c + OWN_SIDE, cut, GAP)
+        lo = crossing(row, c, c - OWN_SIDE, lambda _u, v=(a + m) / 2: v, GAP)
+        hi = crossing(row, c, c + OWN_SIDE, lambda _u, v=(b + m) / 2: v, GAP)
         if lo is None or hi is None:
             return None
         middle = (lo + hi) / 2
@@ -476,10 +474,9 @@ def own_search(
 ) -> Line | None:
     """``search`` on the debug sensor: readings ``mode.step`` apart from ``guess`` outwards, nearest
     first, and the first line of ``width`` (``own_line``) within ``reach``. A reading is measured as a
-    line once no reading a step either side is darker, and a reading within ``edge_reach`` on each side
-    stands A2_CONTRAST over it (or that side lies past the reach): a line is measured from its darkest
-    reading, never its flank, and paper read on a dim patch, however dim, stands over a line on it. A
-    reading whose neighbours aren't read yet waits for them. A line of the wrong width is passed over."""
+    line once a reading within ``edge_reach`` on each side stands A2_CONTRAST over it (or that side lies
+    past the reach), however bright or dim the sheet reads there; ``own_line`` measures it again about
+    its middle, so a reading on its flank finds it too. A line of the wrong width is passed over."""
     step = mode.step
     n = math.floor(reach / step + 1e-9)
     order = [0, *(k * s for k in range(1, n + 1) for s in (1, -1))]  # in steps from the guess
@@ -496,17 +493,10 @@ def own_search(
         return any(a <= at(k) <= b for a, b in passed)
 
     def candidate(k: int) -> bool | None:
-        """True: measure it; False: never; None: not yet (a neighbour isn't read)."""
+        """True: measure it; False: never; None: not yet (the readings round it aren't all read)."""
         v = taken[k]
         if v is None:
             return False
-        for j in (k - 1, k + 1):
-            if abs(j) > n or in_passed(j):
-                continue
-            if j not in taken:
-                return None
-            if taken[j] is None or taken[j] < v:
-                return False
         for side in (-1, 1):
             near = [j for j in range(k + side, k + side * (span + 1), side) if abs(j) <= n]
             if any(taken.get(j) is not None and taken[j] - v >= sensing.A2_CONTRAST for j in near):

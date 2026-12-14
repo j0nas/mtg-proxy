@@ -129,3 +129,23 @@ def test_a_patch_two_and_a_half_times_as_bright_is_refused_not_misfitted():
         register(BOX, gain=slope(BOX, 0.03, 60, lambda x, y: 2.5))
     _, mat, off = register(BOX, gain=slope(BOX, 0.03, 60, lambda x, y: 2.0))
     assert max(off) <= 0.1 and mat.drawn
+
+
+@pytest.mark.parametrize("nearer", [1.0, 1.5, 2.5])
+def test_an_l_within_a_millimetre_of_a_sealed_pouchs_edge_is_a_limit(nearer):
+    # The 3x3's top-right L lies 3.5 mm from the paper's right edge. Printed up to 1.5 mm nearer it, the
+    # sheet fits where its marks lie. Printed 2.5 mm nearer, on a pouch sealed past the paper, the L's
+    # upright leg lies a millimetre from the dark line at the paper's edge, the two measure as one
+    # line, and the fit comes out 0.3-0.4 mm wide of the L, the check measuring the same: a limit.
+    f = replace(SHEET_3X3, page_w=SHEET_3X3.page_w - nearer)
+    sheet = Laminate(f, art=cards(SHEET_3X3), border=True)
+    mat = LaminateMat(sheet, at=LAID)
+    events, log = record()
+    g = SHEET_3X3
+    line = outline(g.inset + 20, g.top + 20)
+    job = session.Job([line], replace(g, paper_at=LAID), protocol.Blade(), (0.0, 0.0), shapes=[line])
+    driver.cut(job, mat, log, [driver.default_start(job.frame)], check=True, register="sensor")
+    (s,) = [fields for e, fields in events if e == "surveyed"]
+    fit = session.Fit((g.inset, g.top), tuple(s["origin"]), tuple(s["across"]), tuple(s["down"]))
+    off = math.dist(fit.at(g.inset + g.width, g.top), mat.mat(g.inset + g.width, g.top))
+    assert off <= 0.06 if nearer < 2 else 0.2 <= off <= 0.5

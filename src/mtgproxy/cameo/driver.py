@@ -1129,12 +1129,10 @@ def check_a2(
             measured = None if line is None else line.centre
             if line is None:
                 why.append(f"no leg within {sensing.A2_CHECK_REACH:g} mm of where the fit puts it")
-            elif not survey.LEG_WIDTH[0] <= line.width <= survey.LEG_WIDTH[1]:
-                why.append(f"measures {line.width:.2f} mm wide")
         if measured is not None and abs(measured - fitted) > sensing.A2_CHECK_TOL:
-            off, way = measured - fitted, ("right", "left") if m.axis == "x" else ("below", "above")
+            off, way = measured - fitted, ("right of", "left of") if m.axis == "x" else ("below", "above")
             why.append(
-                f"measures {abs(off):.2f} mm {way[0] if off > 0 else way[1]} of where the fit puts it "
+                f"measures {abs(off):.2f} mm {way[0] if off > 0 else way[1]} where the fit puts it "
                 f"({sensing.A2_CHECK_TOL:g} mm passes)"
             )
         depth = None

@@ -249,6 +249,7 @@ class GlareA2Sheet(A2Sheet):
     [
         (0.6, 275),  # Kelsien 14:27 on 2026-12-14: the square 335, its paper clipped at 616
         (0.485, 241),  # laminate-3x3 21:12 on 2026-12-13: the square's middle 284-302, its paper 523
+        (0.4, 360),  # glare stronger still: the square at 400 beside paper at 592, past halfway from 100
     ],
 )
 def test_a_square_under_glare_is_found_where_it_lies(gain, offset):
@@ -262,18 +263,28 @@ def test_a_square_under_glare_is_found_where_it_lies(gain, offset):
 
 
 def test_a_square_under_glare_lying_off_is_hunted_against_the_paper_past_each_reading():
-    sheet = GlareA2Sheet(at=(6.0, 6.0), gain=0.6, offset=275)
+    # Where the square should be, and 6 mm right of it, lie on a dim strip of film (232); the square,
+    # 6 mm lower, on a glare patch (335, its paper 616). Each reading of the hunt is judged against
+    # paper read past it on the same patch, not against the paper read where the square should be.
+    class Patchy(GlareA2Sheet):
+        def a2_level(self, px: float, py: float) -> int:
+            if py < 3.0:  # page mm: the strip above the square
+                return round(A2Sheet.a2_level(self, px, py) * 0.4)
+            return super().a2_level(px, py)
+
+    sheet = Patchy(at=(3.0, 9.0), gain=0.6, offset=275)
     record = run(sheet)
+    assert [f["level"] for e, f in record if e in ("placement", "placement paper")] == [232, 232]
     (located,) = [f for e, f in record if e == "located"]
     assert any(e == "hunt" for e, _ in record)
-    assert located["paper_at"] == pytest.approx((6.0, 6.0), abs=0.2) and cut_once(sheet)
+    assert located["paper_at"] == pytest.approx((3.0, 9.0), abs=0.2) and cut_once(sheet)
 
 
 class PortraitA2Sheet(A2Sheet):
     """A landscape sheet on the mat as it leaves the printer, portrait, its square top-right where
     ``sensing.turned`` puts it, reading ``square`` on a patch reading ``near``; ``paper`` elsewhere."""
 
-    def __init__(self, *a, square=148, near=380, paper=232, **kw):
+    def __init__(self, *a, square=300, near=616, paper=232, **kw):
         super().__init__(*a, **kw)
         self.square, self.near, self.paper_ = square, near, paper
 
@@ -286,9 +297,9 @@ class PortraitA2Sheet(A2Sheet):
 
 def test_a_portrait_sheet_on_a_patchy_film_is_told_to_turn_a_quarter():
     # The square read where a portrait sheet has it is judged against paper read beside it there. Until
-    # 2026-12-14 it was judged against half the paler of the two readings by the missing square, on
-    # another patch: 148 beside paper at 232 there was no ink, and the stop said it couldn't find the
-    # square instead.
+    # 2026-12-14 it was judged against the paler of the two readings by the missing square, on another
+    # patch: the square at 300 under glare beside paper at 616, the paper there at 232, was no ink, and
+    # the stop said it couldn't find the square instead.
     sheet = PortraitA2Sheet()
     with pytest.raises(session.CutError, match=r"The sheet lies portrait, as it comes out of the printer"):
         run(sheet)
@@ -363,3 +374,19 @@ def test_the_dry_run_answers_a2():
     t = RecordingTransport(lambda *a, **k: None, driver.DRY_ANSWERS)
     s = session.Session(t, session.SessionLog(None))
     assert reading.DebugSensor.open(s, "CAMEO 5 ALPHA V1.04") is not None
+
+
+def test_the_legs_read_after_a_cut_on_the_scan_path_need_no_paper_point():
+    # driver.held reads only the legs' ink after a proof cut (a cut groove beside a mark reads dark):
+    # with the debug sensor open on --register scan, nothing on TB63's scale says the paper beside them
+    # is paper, and the check before the cut already read it
+    from mtgproxy.cameo import sensing
+
+    class Tb63:
+        def sense(self, y: float, x: float, slot: int) -> tuple[int, str]:
+            level = 255 if inked(x + FRAME.inset, y + FRAME.top) else 130
+            return level, f"{level:5d}"
+
+    flat = sensing.Flatness((), None, sensing.A2_SCALE)
+    legs = sensing.legs(FRAME)
+    assert driver.check_marks(Tb63(), FRAME, session.SessionLog(None), flat, checks=legs) == []
