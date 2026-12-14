@@ -591,6 +591,13 @@ def own_lines(
                 yield found
 
 
+def square_places(c: float) -> tuple[float, float, float, float]:
+    """Where ``own_square_edges`` reads the square along one axis about ``c``: the paper PLATEAU past the
+    edge the square's size puts on each side, and its ink PLATEAU inside it, in order along the axis."""
+    h = proof.SQUARE / 2
+    return c - h - PLATEAU, c - h + PLATEAU, c + h - PLATEAU, c + h + PLATEAU
+
+
 def own_square(read: Callable[[float], int | None] | Row, c: float) -> float | None:
     """The square's middle along one axis on the debug sensor, measured about ``c`` (``own_square_edges``)."""
     edges = own_square_edges(read, c)
@@ -619,7 +626,7 @@ def own_square_edges(read: Callable[[float], int | None] | Row, c: float) -> tup
     row = read if isinstance(read, Row) else Row(read)
     h = proof.SQUARE / 2
     for _ in range(SQUARE_PASSES):
-        places = (c - h - PLATEAU, c - h + PLATEAU, c + h - PLATEAU, c + h + PLATEAU)
+        places = square_places(c)
         pl, il, ir, pr = (row(u) for u in places)
         if pl is None or il is None or ir is None or pr is None:
             return None
@@ -722,6 +729,55 @@ def own_square_side(read: Callable[[float], int | None], t: float, level: int | 
         # square about ``t`` itself, where the placement put its middle.
         found = own_square(row, t)
     return found
+
+
+# The check after a fit (``driver.check_a2``) knows where each edge of a mark should lie, so it first reads,
+# in one sweep across the mark, the mark's ink and paper and the places halving to each edge (``crossing``)
+# reads when the fit is right, then measures with the survey's rules, which find those readings already
+# taken. A leg's are the seven it read before, without jumping across the leg; the square skips the reading
+# halfway from its printed edge to its paper, which on a right fit only shows the edge lies nearer: eight
+# readings a place for ten. Where an edge lies elsewhere the halving goes on from them. Two readings 0.35 mm
+# apart about where the fit puts each edge took as few, but found a pale streak just inside the square's
+# edge more often than halving does, and where one ran along a whole edge moved the cut 0.02-0.04 mm more
+# (the reviewer's model, 2026-12-14).
+
+
+def _mid(a: float, b: float) -> float:
+    """Where ``crossing`` reads between places ``a`` and ``b`` of a row: halfway, as the row keeps them."""
+    return (round(a, 3) + round(b, 3)) / 2
+
+
+def _swept(row: Row, places: tuple[float, ...]) -> Row:
+    """``row`` with ``places`` read in order along it, so that the head steps a few tenths of a millimetre
+    between readings: in the logs a reading took 0.18 s after a move under 1.75 mm, 0.27-0.3 s after one
+    of 2-10 mm."""
+    for u in sorted(places):
+        row(u)
+    return row
+
+
+def verify_line(row: Row, c: float) -> Line | None:
+    """``own_line`` about ``c``, where a fit puts a leg's centre line, its first readings taken in one sweep
+    across the leg: the paper OWN_SIDE either side, the middle, and halfway to each side's paper, where the
+    halving to each edge starts. Read from the middle out they jumped back and forth across the leg."""
+    a, b = c - OWN_SIDE, c + OWN_SIDE
+    return own_line(_swept(row, (a, _mid(c, a), c, _mid(c, b), b)), c)
+
+
+def verify_square_edges(row: Row, c: float) -> tuple[float, float] | None:
+    """``own_square_edges`` about ``c``, where a fit puts the square's middle along one axis, its readings
+    taken in one sweep across the square: ``square_places`` and, past each side's ink, the two places the
+    halving to that edge ends on when the square is 5.0-5.63 mm wide at halfway (its printed edge and
+    PLATEAU/4 past it; the reviewer's model's squares measured 4.86-5.21 for 90 %, the edge seen through
+    the spot further out than printed on most). The square measures from those eight where the halving read
+    ten, two of them to learn which way the edge lay, and every rule of ``own_square_edges`` judges the
+    readings as before."""
+    pl, il, ir, pr = square_places(c)
+    edges = []
+    for ink, paper in ((il, pl), (ir, pr)):
+        first = _mid(ink, paper)
+        edges += [first, _mid(first, _mid(first, paper))]
+    return own_square_edges(_swept(row, (pl, il, ir, pr, *edges)), c)
 
 
 class Spent(Exception):

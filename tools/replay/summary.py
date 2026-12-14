@@ -3,7 +3,7 @@
 check's verdicts, the readings, and with a second file the change between the two replays.
 
 usage: python tools/replay/summary.py new.json [old.json]"""
-import json, sys, statistics as st, collections
+import json, math, sys, statistics as st, collections
 A = json.load(open(sys.argv[1]))
 B = {r["run"]: r for r in json.load(open(sys.argv[2]))} if len(sys.argv) > 2 else None
 cut = [r for r in A if r["cut"]]
@@ -33,5 +33,12 @@ if B:
         if r.get("new") and o and o.get("new"):
             d.append((max(abs(r["new"]["width"] - o["new"]["width"]), abs(r["new"]["height"] - o["new"]["height"])), max(r["moved"]), max(o["moved"]), r["run"], r["cut"]))
     dd = [x[0] for x in d]
+    c = sorted((max(math.dist(p, q) for p, q in zip(r["refit"]["corners"], B[r["run"]]["refit"]["corners"])), r["run"], r["cut"])
+               for r in A if r.get("refit", {}).get("corners") and B.get(r["run"], {}).get("refit", {}).get("corners"))
+    if c:
+        cc = [x[0] for x in c]
+        print("cut fit's corners vs other replay's (%d runs): median %.3f p90 %.3f max %.3f" % (len(c), st.median(cc), q(cc, .9), max(cc)))
+        cut_c = [x[0] for x in c if x[2]]
+        if cut_c: print("  runs that cut (%d): max %.3f" % (len(cut_c), max(cut_c)), "largest:", c[-3:])
     print("width/height change vs other replay: median %.3f p90 %.3f max %.3f" % (st.median(dd), q(dd, .9), max(dd)))
     for x in sorted(d, reverse=True)[:12]: print("  ", x)

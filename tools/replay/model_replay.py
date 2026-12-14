@@ -291,6 +291,7 @@ def replay(run, mods, off=0.6, check=False):
                 out["refit"] = dict(
                     width=round(math.hypot(*cut_fit.across) * frame.width, 3),
                     height=round(math.hypot(*cut_fit.down) * frame.height, 3),
+                    corners=[[round(v, 4) for v in cut_fit.at(*p)] for p in corners],
                 )
     return out
 

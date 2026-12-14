@@ -12,6 +12,9 @@ frame 1-1.25 mm off on a patchy sheet, and every single mark misfound by a milli
 it measured each mark again where the survey had: a speck of print beside a leg, taken for it, measured
 the same there and passed (a review's simulator: the fit's corners 2.2 mm off)."""
 
+import collections
+import itertools
+import math
 import re
 from dataclasses import replace
 
@@ -122,7 +125,7 @@ def test_the_check_measures_each_mark_at_two_places_away_from_the_surveys():
         if e == "check_a2"
     ]
     f = SHEET_3X3
-    assert at[:4] == [
+    assert [a for a in at if a[0] == "top-left"] == [
         ("top-left", "the square across", "above its middle", 6.0, 10.25),
         ("top-left", "the square across", "below its middle", 6.0, 12.75),
         ("top-left", "the square down", "left of its middle", 4.75, 11.5),
@@ -130,9 +133,89 @@ def test_the_check_measures_each_mark_at_two_places_away_from_the_surveys():
     ]
     assert ("bottom-left", "the vertical leg", "near its corner", f.inset, f.top + f.height - 1.75) in at
     assert ("bottom-left", "the vertical leg", "near its end", f.inset, f.top + f.height - 4.5) in at
-    tl = [x < 148 and y < 105 for x, y in machine.sensor.read]  # the head leaves the top-left once
-    assert tl == sorted(tl, reverse=True)
-    assert 100 <= len(machine.sensor.read) <= 150
+    # The head visits each corner once, from the top-right L, where the survey ends, through the square
+    # to the bottom-left L: two long moves (driver.VISIT).
+    corner = [
+        "top-right" if x > 105 else "top-left" if y < 148 else "bottom-left" for x, y in machine.sensor.read
+    ]
+    assert [c for c, _ in itertools.groupby(corner)] == ["top-right", "top-left", "bottom-left"]
+    assert len(machine.sensor.read) == 96  # the verify path's, below
+
+
+@pytest.mark.parametrize("f", FRAMES.values(), ids=FRAMES)
+def test_a_right_fit_is_verified_where_its_edges_should_be(f):
+    # The check knows where each edge should lie, so each place first reads, in one sweep across its mark,
+    # the mark's ink and paper and where halving to each edge would read on a right fit, and halves only
+    # to place the edge between them: 7 readings a leg's place, 8 a square's (10 when it halved from the
+    # square's ink to its paper), the square's four ink corners read once for its row and its column, and
+    # past each leg's end the second place isn't read where the first has no line. It took 120.
+    sheet = Laminate(f)
+    failed, events, machine, result = checked(sheet, sheet.fit())
+    assert failed == []
+    assert all(abs(v) <= 0.05 for offs in result.offs.values() for v in offs), result.offs
+    reads = collections.Counter(
+        (fl["what"], fl["place"]) for e, fl in events if e == "check_read" and "shared" not in fl
+    )
+    shared = collections.Counter(
+        (fl["what"], fl["place"]) for e, fl in events if e == "check_read" and "shared" in fl
+    )
+    for (what, place), n in reads.items():
+        if place == "past its end":
+            assert n == 3 * 2, (what, n)  # two legs of each name: the top-right L's and the bottom-left L's
+        elif "square" in what:
+            assert n == (8 if "across" in what else 6), (what, place, n)
+        else:
+            assert n == 7 * 2, (what, place, n)
+    assert sum(shared.values()) == 4 and all("down" in what for what, _ in shared)
+    assert len(machine.sensor.read) == 96
+    # each place's first readings in one sweep across it, a leg's 0.625 mm apart: from the middle out they
+    # stepped 1.25-2.5 mm from side to side (a step of 2 mm or more took half as long again in the logs)
+    first: dict[tuple, list[float]] = {}
+    for e, fl in events:
+        if e == "check_read" and "shared" not in fl and fl["place"] != "past its end":
+            along = fl["x"] if fl["what"] in ("the vertical leg", "the square across") else fl["y"]
+            first.setdefault((fl["mark"], fl["what"], fl["place"]), []).append(along)
+    for (_, what, _), at in first.items():
+        sweep = at[:5] if "leg" in what else at[: 6 if "down" in what else 8]
+        assert sweep == sorted(sweep), (what, at)
+        if "leg" in what:
+            assert all(abs(b - a - 0.625) < 0.002 for a, b in itertools.pairwise(sweep)), (what, at)
+
+
+JOGS = {  # (what, place): (the stretch of the mark printed off, page mm from the top-left mark's corner)
+    ("the vertical leg", "near its corner"): (1.0, 3.0),
+    ("the vertical leg", "near its end"): (6.5, None),
+    ("the square across", "above its middle"): (None, 2.5),
+}
+
+
+@pytest.mark.parametrize("d", [0.75, -0.75])
+@pytest.mark.parametrize(("what", "place"), JOGS)
+def test_a_mark_three_quarters_of_a_millimetre_off_at_one_place_is_refused(what, place, d):
+    # The verify path reads a pair about each edge where the fit puts it. Where the mark lies 0.75 mm away
+    # at one place and right at the other (a jog in the print), that place's pairs miss, it halves on and
+    # measures the mark where it lies, and the fit is refused there and only there.
+    f = BOX
+    a, b = JOGS[(what, place)]
+    if "square" in what:
+        sheet = Laminate(f)
+        (x0, y0, x1, y1), shade = sheet.boxes[0]  # the square, its top half printed off
+        sheet.boxes[0:1] = [((x0 + d, y0, x1 + d, f.top + b), shade), ((x0, f.top + b, x1, y1), shade)]
+    else:
+        x, y = f.inset + f.width, f.top  # the top-right L's corner; its upright runs down from it
+        half, end = f.thickness / 2 + a2_sheet.SPREAD, f.top + f.length + a2_sheet.SPREAD
+        b = end - y if b is None else b
+        pieces = [(y - half, y + a, 0.0), (y + a, y + b, d), (y + b, end, 0.0)]
+        sheet = reprinted(
+            f, "top-right", True, tuple((x - half + s, p, x + half + s, q) for p, q, s in pieces if q > p)
+        )
+    failed, _, _, _ = checked(sheet, sheet.fit())
+    mark = "top-left" if "square" in what else "top-right"
+    side = "right of" if d > 0 else "left of"  # both read across x
+    assert len(failed) == 1 and re.fullmatch(
+        rf"{mark}, {what}: measures 0\.7\d mm {side} where the fit puts it {place} \(0\.35 mm passes\)",
+        failed[0],
+    ), failed
 
 
 # --- a wrong frame fails --------------------------------------------------------------------------
@@ -365,6 +448,43 @@ def test_no_reading_past_a_legs_end_refuses_the_fit_as_the_link():
     assert {r.kind for r in result.refused} == {"no reading"}
     err = driver.refused(result.refused, "found")
     assert str(err).startswith("The Cameo's sensor gave no reading by the top-right corner")
+
+
+def test_no_reading_at_the_second_place_past_a_line_is_said_as_the_link():
+    # A line runs on 1.5 mm past the top-right upright's end and the reading 2.5 mm past it gave no number:
+    # whether it runs on at both places is unknown, so the stop is the link's, not a line's.
+    f = BOX
+    x, y = f.inset + f.width, f.top + f.length
+    sheet = Laminate(f, art=(((x - 0.575, y, x + 0.575, y + 12.0), 0.17),))
+    again = sheet.at[1] + f.top + f.length + sensing.LEG_END_AGAIN
+    failed, _, _, _ = checked(sheet, sheet.fit(), lambda x, y: abs(y - again) < 0.01)
+    assert failed == ["top-right, the vertical leg: a reading past its end gave no number"]
+
+
+def test_a_reading_with_no_number_is_read_again_by_the_next_place_not_shared():
+    # The square's row above its middle and its column left of it meet at an ink corner, read once for
+    # both (driver.SHARE). One that gave no number is read again: the column's own reading is unknown too,
+    # and it says so, where a reading it never took would have left it to its other place.
+    f = BOX
+    sheet = Laminate(f)
+    corner = (sheet.at[0] + f.inset + survey.PLATEAU, sheet.at[1] + f.top + survey.PLATEAU)
+    failed, _, _, result = checked(sheet, sheet.fit(), lambda x, y: math.dist((x, y), corner) < 0.1)
+    assert failed == [
+        "top-left, the square across: a reading above its middle gave no number",
+        "top-left, the square down: a reading left of its middle gave no number",
+    ]
+    assert {r.kind for r in result.refused} == {"no reading"}
+
+
+def test_a_shifted_frame_is_refused_mark_by_mark_in_the_print_s_order():
+    # The check visits the top-right L first, where the survey ends (driver.VISIT); its stop names the
+    # marks as the print orders them, the square first.
+    sheet = Laminate(BOX)
+    _, _, _, result = checked(sheet, sheet.fit((1.0, 0.0)))
+    assert list(dict.fromkeys(r.mark for r in result.refused)) == ["top-left", "top-right", "bottom-left"]
+    assert str(driver.refused(result.refused, "found")).startswith(
+        "The sensor found every mark, but a second look didn't find the top-left square and the top-right mark"
+    )
 
 
 def test_a_reading_with_no_number_on_a_mark_is_said_as_the_link():

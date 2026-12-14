@@ -32,7 +32,7 @@ exactly; code that reads where the logs didn't gets `None` there.
 
 `summary.py` prints how far the replayed fits moved from the logged ones (median, 90th percentile,
 worst) for the runs that cut and those that didn't, the check's verdicts and the readings it took, and
-with a second file how much the two replays differ.
+with a second file how much the two replays differ, the fit each would cut through included.
 
 `logload.py` reads a session log: its events, and every reading before the first fit in the mat's
 frame.

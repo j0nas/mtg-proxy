@@ -310,6 +310,18 @@ def test_a_glare_spot_on_the_squares_edge_where_the_survey_measured_it_moves_the
     assert max(off) <= 0.05 and surveyed >= 0.2 and mat.drawn, (off, surveyed)
 
 
+def test_a_turned_sheets_check_reads_each_place_once_where_the_halving_would():
+    # driver.SHARE: the check reads the square across through a row and down through a column that meet
+    # at each of its ink corners, 0.01-0.03 mm apart through a fit turned up to 1°; each is read once.
+    f = SHEET_3X3
+    events, _, off = lay(f, Laminate(f, art=cards(f)), turn=0.8)
+    shared = [fl for e, fl in events if e == "check_read" and "shared" in fl]
+    assert len(shared) == 4 and {fl["what"] for fl in shared} == {"the square down"}, shared
+    assert max(off) <= 0.1
+    # and every other reading the check takes where the halving would (survey.verify_*): 96 in all
+    assert [fl["checked"] for e, fl in events if e == "sensor_check"] == [96]
+
+
 def test_a_sheet_laid_past_the_sensors_reach_says_so():
     # A review: a 3x3 laid 0.55 mm or more left of the mat's zero puts the paper left of its square past
     # the head's reach; the survey read nothing there and said it couldn't find the square.

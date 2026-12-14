@@ -1211,25 +1211,45 @@ class Checked:
     offs: dict[tuple[str, str], list[float]]
 
 
+# The marks in the order the check visits them: from the top-right L, where the survey ends, to the square
+# and on to the bottom-left L, two long moves where the order of ``sensing.measures`` (the square first)
+# took three. In the logs a move of 200 mm took 1.0 s, one of 340 mm 1.4 s.
+VISIT = ("top-right", "top-left", "bottom-left")
+# mm: a reading another place took within this of a point is that point's. The square's ink corners lie
+# PLATEAU inside its edges on each row the check reads it across and on each column it reads it down
+# (``sensing.CHECK_ROWS``), so each is read once for two places, the points 0.01-0.03 mm apart on a sheet
+# turned up to 1°: the head lands within 0.06 mm of where it is sent (``reading.G9_ALONG``).
+SHARE = 0.05
+
+
 def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
     """The check after the sensor's fit on the debug sensor (a2): every mark measured again with the
-    survey's own method (``survey.own_square``, ``own_line``) at two places along it away from where the
-    survey measured it (``sensing.measures``: the square across through rows above and below its middle
+    survey's own method (``survey.own_square_edges``, ``own_line``) at two places along it away from where
+    the survey measured it (``sensing.measures``: the square across through rows above and below its middle
     and down through columns either side, each leg near its corner and near its free end), each where the
     fit puts the mark there. The fit has six numbers and three marks give it six, so it goes through
     whatever the survey measured: a mark the survey misfound shows only here. Each place's middle must lie
     within ``sensing.A2_CHECK_TOL`` of the fit's, and the two places within it of each other. A place
     where nothing measures (glare rising across a leg by more than its depth, which the survey's rules
     won't measure through) leaves the mark to the other: a fit off at one place along a straight mark is
-    as far off at the other, and a fit through something that isn't the mark finds it at neither. Each measure
-    starts from where the fit puts the mark, not where the survey started, and measures again until its
-    readings sit on the mark's ink and paper. Each leg must also end where the print says: past its free
-    end, on its centre line, no line as deep as the leg at both of two places (``sensing.LEG_END``),
+    as far off at the other, and a fit through something that isn't the mark finds it at neither. Each
+    measure starts from where the fit puts the mark, not where the survey started, and measures again until
+    its readings sit on the mark's ink and paper. Each leg must also end where the print says: past its
+    free end, on its centre line, no line as deep as the leg at both of two places (``sensing.LEG_END``),
     where the paper's edge, the pouch's sealed border or a card's print run on. And an L's two legs, printed
-    alike, measure alike in width (the narrowest at least survey.LEGS_ALIKE of the widest): glare with a sharp
-    edge along a faint leg leaves a sliver of it that measures as a line 0.5-0.8 mm wide, its middle
+    alike, measure alike in width (the narrowest at least survey.LEGS_ALIKE of the widest): glare with a
+    sharp edge along a faint leg leaves a sliver of it that measures as a line 0.5-0.8 mm wide, its middle
     0.3-0.55 mm off (a review's simulator, 2026-12-14), where the logged loads' legs measured 0.76-1.5 mm
     and an L's narrower leg at least 0.78 of its wider.
+
+    The check knows where each edge should lie, so it reads there first (``survey.verify_line``,
+    ``verify_square_edges``): each place in one sweep across the mark, its ink and paper and the places the
+    halving to each edge reads on a right fit, skipping the square's halvings that only find which way its
+    edge lies, and it halves on from them only where an edge lies elsewhere. The square's ink corners serve
+    the row and the column through them (SHARE), the second place past a leg's end is read only where the
+    first has a line, and the marks are visited in the order the head reaches them (VISIT). A right fit
+    took 120 readings; it takes 96 on the replayed logs' loads, about 100 in the reviewer's model, whose
+    squares measure narrower.
 
     Until 2026-12-14 (e54e8f0) this read the square's middle and each leg's centre line where the fit put
     them, and blank paper round each, and passed a mark whose ink read darker than its paper by a share:
@@ -1239,12 +1259,14 @@ def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
     measured the same there and passed, the fit's corners 2.2 mm off (docs/lessons.md)."""
     sensor = s.sensor
     assert sensor is not None
-    out: list[Refusal] = []
     offsets: dict[tuple[str, str], list[float]] = {}
     widths: dict[str, list[float]] = {}  # each L's legs, every place
     blank = [0]
+    spots: list[tuple[float, float, str, int]] = []  # every reading with a number: (x, y, its place, level)
 
     def at(m: sensing.Measure, fixed: float, place: str) -> Callable[[float], int | None]:
+        here = f"{m.mark}, {m.what} {place}"
+
         def read(t: float) -> int | None:
             y, x = (fixed, t) if m.axis == "x" else (t, fixed)
             if not sensor.reaches(x):  # past the head's reach: unknown, and not the sensor's failing
@@ -1258,9 +1280,24 @@ def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
                     beyond=True,
                 )
                 return None
+            for sx, sy, there, level in spots:
+                if there != here and abs(sx - x) <= SHARE and abs(sy - y) <= SHARE:
+                    log(
+                        "check_read",
+                        mark=m.mark,
+                        what=m.what,
+                        place=place,
+                        x=round(x, 3),
+                        y=round(y, 3),
+                        level=level,
+                        shared=there,
+                    )
+                    return level
             level = sensor.sense(y, x)[0]
             if level is None:
                 blank[0] += 1
+            else:
+                spots.append((x, y, here, level))
             log(
                 "check_read", mark=m.mark, what=m.what, place=place, x=round(x, 3), y=round(y, 3), level=level
             )
@@ -1274,21 +1311,25 @@ def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
         return (my, mx) if m.axis == "x" else (mx, my)
 
     way = {"x": ("right of", "left of"), "y": ("below", "above")}
-    for m in sensing.measures(frame):
+    measures = sensing.measures(frame)
+    refusals: dict[int, list[Refusal]] = {}
+    for i in sorted(range(len(measures)), key=lambda i: VISIT.index(measures[i].mark)):
+        m = measures[i]
         refuse: list[tuple[str, str]] = []  # (kind, why)
         offs: list[float] = []
         unmeasured: list[str] = []  # places nothing measured at: glare rising across the mark there, say
         last: survey.Line | None = None
         for (x, y), place in zip(m.at, m.places, strict=True):
             fixed, fitted = along(m, x, y)
-            read = at(m, fixed, place)
+            row = survey.Row(at(m, fixed, place))
             blank0 = blank[0]
             line: survey.Line | None = None
             if not m.end:
-                measured = survey.own_square(read, fitted)
+                edges = survey.verify_square_edges(row, fitted)
+                measured = None if edges is None else (edges[0] + edges[1]) / 2
             else:
-                line = survey.own_line(read, fitted) or survey.own_search(
-                    read, fitted, sensing.A2_CHECK_REACH, survey.LEG_WIDTH, survey.LEG_EDGE, survey.A2_MODE
+                line = survey.verify_line(row, fitted) or survey.own_search(
+                    row, fitted, sensing.A2_CHECK_REACH, survey.LEG_WIDTH, survey.LEG_EDGE, survey.A2_MODE
                 )
                 measured = None if line is None else line.centre
                 last = line or last
@@ -1340,28 +1381,29 @@ def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
         if not refuse and m.end:
             assert last is not None and last.ink is not None and last.paper is not None
             depth = last.paper - last.ink  # the leg's own, near its end
+            least = max(sensing.A2_CONTRAST, sensing.END_DEPTH * depth)
             dips, seen = [], []
             for x, y in m.end:
                 efixed, et = along(m, x, y)
                 past = at(m, efixed, "past its end")
-                levels = [past(et), past(et - sensing.SIDE), past(et + sensing.SIDE)]
-                if None in levels:
+                a, mid, b = (past(u) for u in (et - sensing.SIDE, et, et + sensing.SIDE))  # one sweep
+                if a is None or mid is None or b is None:
                     refuse.append(("no reading", "a reading past its end gave no number"))
                     break
-                mid, a, b = levels
                 dips.append((a + b) / 2 - mid)
                 seen.append(f"{mid} between {a} and {b}")
-            else:
-                depths = [round(d / depth, 3) for d in dips]
-                if all(d > max(sensing.A2_CONTRAST, sensing.END_DEPTH * depth) for d in dips):
-                    refuse.append(
-                        (
-                            "runs on",
-                            f"a line runs on {sensing.LEG_END:g} and {sensing.LEG_END_AGAIN:g} mm past its end "
-                            f"({'; '.join(seen)}: {', '.join(f'{d:.2f}' for d in depths)} of the leg's own depth)",
-                        )
+                if dips[-1] <= least:  # no line here, so none runs on at both: the next place can't refuse
+                    break
+            depths = [round(d / depth, 3) for d in dips]
+            if len(dips) == len(m.end) and all(d > least for d in dips):
+                refuse.append(
+                    (
+                        "runs on",
+                        f"a line runs on {sensing.LEG_END:g} and {sensing.LEG_END_AGAIN:g} mm past its end "
+                        f"({'; '.join(seen)}: {', '.join(f'{d:.2f}' for d in depths)} of the leg's own depth)",
                     )
-        out += [Refusal(m.mark, m.what, kind, why) for kind, why in refuse]
+                )
+        refusals[i] = [Refusal(m.mark, m.what, kind, why) for kind, why in refuse]
         offsets[(m.mark, m.what)] = offs
         log(
             "check_a2_mark",
@@ -1371,6 +1413,7 @@ def check_a2(s: Session, frame: Frame, log: SessionLog) -> Checked:
             end_depths=depths,
             ok=not refuse,
         )
+    out = [r for i in range(len(measures)) for r in refusals[i]]  # in the order of sensing.measures
     for mark, ws in widths.items():
         if min(ws) < survey.LEGS_ALIKE * max(ws) and not any(r.mark == mark for r in out):
             out.append(
