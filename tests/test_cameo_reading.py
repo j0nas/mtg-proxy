@@ -390,3 +390,24 @@ def test_the_legs_read_after_a_cut_on_the_scan_path_need_no_paper_point():
     flat = sensing.Flatness((), None, sensing.A2_SCALE)
     legs = sensing.legs(FRAME)
     assert driver.check_marks(Tb63(), FRAME, session.SessionLog(None), flat, checks=legs) == []
+
+
+def test_a_reading_with_no_number_on_the_squares_edge_is_unknown_not_paper():
+    # The placement pins the square's right edge by halving from its middle; a reading there that came
+    # back as no number counted as paper until 2026-12-14, and the square was placed 2-3 mm off. It is
+    # unknown now: the head looks round the square instead, and finds it where it lies.
+    class Gap(A2Sheet):
+        def write(self, data: bytes) -> None:
+            n = len(self.pending)
+            super().write(data)
+            if len(self.pending) > n and self.light and self.unlocked:
+                y, x = self.g9
+                px, py = x + reading.SENSOR_RIGHT - self.at[0], y - self.at[1]
+                if abs(px - 10.5) < 0.1 and abs(py - 7.5) < 0.1:  # page mm: 3 mm right of the middle
+                    self.pending[-1] = b"  ERR\x03"
+
+    sheet = Gap()
+    record = run(sheet)
+    (located,) = [f for e, f in record if e == "located"]
+    assert any(e == "hunt" for e, _ in record)
+    assert located["paper_at"] == pytest.approx((3.0, 3.0), abs=0.2) and cut_once(sheet)

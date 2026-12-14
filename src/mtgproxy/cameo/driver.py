@@ -826,7 +826,9 @@ def measure(s: Session, frame: Frame, log: SessionLog, paper: int | None) -> tup
             pt = replace(c, x=c.x + mid) if axis == "x" else replace(c, y=c.y + mid)
             level, reply = read_loaded(s, frame, pt)
             log("measure", edge=axis, x=pt.x, y=pt.y, level=level, reply=reply)
-            if level is not None and sc.inkward(level, cut):
+            if level is None:  # unknown, neither paper nor ink: no edge measured here
+                return None
+            if sc.inkward(level, cut):
                 hi = mid
             else:
                 lo = mid
@@ -904,7 +906,7 @@ def locate(
     # again wherever they land.
     pale = [sc.nominal_paper if beside is None else beside]
 
-    def edge(axis: str, n: int) -> float:
+    def edge(axis: str, n: int) -> float | None:
         lo, hi = 0.0, LOCATE_SPAN  # offsets from the middle: ink at lo, paper at hi
         levels = []
         for _ in range(n):
@@ -912,10 +914,15 @@ def locate(
             pt = replace(c, x=c.x + mid) if axis == "x" else replace(c, y=c.y + mid)
             level, reply = read_loaded(s, frame, pt)
             log("locate", edge=axis, x=pt.x, y=pt.y, level=level, reply=reply)
-            levels.append("no reading" if level is None else str(level))
-            if level is not None and sc.follows_paper:
+            if level is None:  # unknown, neither paper nor ink: the hunt looks round it
+                log.note(
+                    f"no reading at the square's edge {'right of' if axis == 'x' else 'below'} its middle"
+                )
+                return None
+            levels.append(str(level))
+            if sc.follows_paper:
                 pale[0] = sc.paler(pale[0], level)
-            if level is not None and sc.inkward(level, sc.cut(pale[0], ink)):
+            if sc.inkward(level, sc.cut(pale[0], ink)):
                 lo = mid
             else:
                 hi = mid
