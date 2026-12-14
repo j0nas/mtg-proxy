@@ -166,10 +166,13 @@ laminated or foil 3x3 lies.
 
 ### The sensor check
 
-It runs on every cut, about 90 s: before the scan it finds the square and reads
-blank paper beside each mark; after it, it reads every mark through the frame the scan found. A
-corner that lifts stops the run, naming the corner; a scan nothing agrees with is retried, and when
-none agrees nothing is cut. The README's Cutting section has the details.
+It runs on every cut, about 30 s on the Cameo's fast sensor reading (firmware V1.04): it finds the
+square, measures every mark where it lies against the ink and the paper it reads right beside it,
+fits the page to them, and measures every mark again where the fit puts it. A fit that isn't square,
+whose marks aren't as far apart as printed, or whose marks measure somewhere else the second time,
+stops the run with nothing cut, naming the mark. On the slow reading (another firmware, or
+`--register scan`) the Cameo's own scan registers the sheet instead, and a corner that lifts stops the
+run, naming the corner. The README's Cutting section has the details.
 
 ### The folds
 
@@ -246,7 +249,10 @@ built-in settings for a new blade.
 | Symptom | What to do |
 |---|---|
 | "The sheet lies portrait, as it comes out of the printer" | Turn it a quarter anticlockwise so the square is top-left, reload |
-| "the sheet lifts off the mat at its …" | Press that corner down, the mat on a table; retack the mat or use its other side if it won't stay |
+| "the sheet lifts off the mat at its …" | Only on the Cameo's own scan (another firmware, or `--register scan`): press that corner down, the mat on a table; retack the mat or use its other side if it won't stay |
+| "The Cameo's sensor gave no reading by the …" | The link to the Cameo, not the sheet: switch the Cameo off and on, reload the mat, try again |
+| "Couldn't find the top-left square" or "… mark" | Check that mark printed cleanly and the sheet lies flat there, reload and try again; then diagnose |
+| "a second look didn't find … where the first put it" | The sensor's two measures of that mark disagreed: nothing was cut; reload and try again, then diagnose if it repeats |
 | Stopped after the scans, nothing cut | No scan agreed with the marks: unload, press it flat, try again; then diagnose (in the stop's menu, or `--diagnose`), which reads across every mark without a scan (about 4 minutes) and says which one reads wrong |
 | Cuts off the print at one corner | Ink near that corner's mark read as part of it: the sheet needs 4 mm of blank paper round each mark; reprint from a current workbench |
 | Cuts skewed more and more along the job | The sheet crept on the mat: a stickier mat, or tape the edges |

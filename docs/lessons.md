@@ -106,6 +106,119 @@ mm off (2026-12-14). And one reading can't tell apart two causes that dim the pa
 and a corner lifting off the mat: a stop built on it stops good sheets, so leave the decision to the
 readings that can tell, the marks against their own paper.
 
+**Judge a reading by what glare can't change.** A sensor reading is clip(gain x reflectance + offset),
+and on laminated film both gain and offset move from patch to patch. A share of paper (ink under half of
+it) holds only while nothing is added to ink and paper alike; glare is, and put Kelsien's square at 335
+beside paper clipped at 616 (2026-12-14). Positions where readings cross halfway between ink and paper
+read beside them, and differences between them, hold whatever a patch does; a share of paper, the palest
+or darkest of several readings, or a level measured on one sheet don't. A reading at the ADC's top means
+at least that much, and one that gave no number means nothing, never paper or ink.
+
+**A fit with no spare measurement can't check itself.** Three marks give six numbers and the fit has six
+unknowns, so it passes through whatever was measured: one mark misfound by a millimetre bends it by a
+fraction of a percent and passes any test of its shape. The check after it has to measure each input
+again, by another path (from where the fit puts it, not where the survey started), and it has to be
+tested on one input wrong at a time, not only on everything shifted together (2026-12-14).
+
+**A simulator built on the code's model can't find the model's mistakes.** The a2 simulator only ever
+multiplied brightness, as the code assumed, and its spot was smoother than the logs' sharpest edges: the
+code passed it, and passed fits a millimetre off. Give the simulator what the code leaves out (light
+added, brightness that isn't a line, clipping, noise) and replay real readings, before trusting either.
+
+## 2026-12-14: two reviews found the a2 fix of the same day passing fits a millimetre off
+
+The entry below describes four commits (92c1dc2, da57607, e499ad8, 45d972c) that judged every a2 mark
+against paper read round it on the same load. Two reviews of them, the same day and before any of it
+ran on the Cameo, found wrong cuts they let through in the very simulator they were tested in:
+
+- A first look in the blur just past the square's right edge, the paper brightening that way, put the
+  square's first edge 1-2 mm out. The paper read past the other edge then lay on the square and read
+  dark, was taken for the pouch's band, and the near edge came from the square's size: the fit 0.95 mm
+  off (paper x0.7, rising 40 % over 10 mm, the spot 1.25-1.5 times as wide), passed by the check.
+- The check passed a square 1-1.25 mm off: its paper point lay 0.25 mm from the ink and read 0.71 of
+  the palest paper, over the 0.55 it asked, where right fits read 0.63-0.71. It took ink as under half
+  the palest of an L's paper points, so one point on a patch 1.42 times brighter passed a leg 0.75-1 mm
+  off. Every single mark misfound by a millimetre passed: the tests only ever shifted whole frames.
+- With a faint top-right L the search reached 7 mm and could take the paper's edge or a sealed
+  border's dark line for a leg, stopped only by the 1.5 % stretch limit with 0.3 % to spare (Kelsien
+  14:42 had done it with the top edge, stopped by 0.80° of squareness).
+- It refused right fits too: a faint leg the survey measured against its brighter side failed the
+  check's "under 0.75 of every side", and the placement wanted the square under half the paper beside
+  it, which a square under glare (335 beside 616, Kelsien 14:27) or at 0.54-0.58 of it (a laminated
+  3x3 at 21:12 on 12-13) wasn't.
+- A side that gave no reading counted as paper; a crossing at 0.0 mm counted as none; a missing L
+  cost about 100 readings; a reading that came back as no number told the operator to press the sheet
+  down; and on `--register scan` the TB63 check's guard read a2 quiet points that judged nothing any more.
+
+First thought, in the entry below: the flaw was one reading taken elsewhere, and paper read round each
+mark on the same load would fix it. What it was: the rules were still shares of paper (ink under half
+of it, a faint mark under 0.75 of it, paper over 0.55 of the palest), and a share holds only while the
+light multiplies ink and paper alike. Glare adds to both: Kelsien's square at 335 beside paper clipped at
+616 is an ink share of 0.54 or more, where black ink on even film reads 0.17. The check tested
+brightness at fixed points, which a fit a millimetre off can still meet, and the fit has no measurement
+to spare: three marks give six numbers for six unknowns, so a misfound mark shows only as 0.35-0.5 % of
+stretch or 0.2-0.29° of shear, inside what printers and pouches do. And nothing tested could show it.
+The simulator multiplied brightness and nothing else, with linear slopes, the code's own model; the
+replay fitted the logs with that model too; and its spot (0.45 mm) was smoother than the logs' edges,
+some as sharp as 0.15 mm, where halving an edge once more turned out to matter after all.
+
+The lessons: see "Judge a reading by what glare can't change", "A fit with no spare measurement can't
+check itself" and "A simulator built on the code's model can't find the model's mistakes" above.
+
+What changed (e54e8f0, c10790d, 172dde3). Every a2 judgement is a position or a difference read on
+the same load: each edge lies halfway between the ink and the paper read either side of it (the square's
+paper and ink each in a line across it, a leg's each side on its own), a reading stands out by
+`sensing.A2_CONTRAST` (40 levels: repeat readings of one point differ by 2-7, the faintest logged mark
+stood 74 under its paper), and a side standing under half as far over its ink as the other side is no
+edge. Each mark is measured again about the middle its last measure gave until that settles, and the
+square's near edge is never taken from its size; a place that gave no reading is unknown. The check after
+the fit (`driver.check_a2`) measures every mark again from where the fit puts it and refuses a mark more
+than 0.35 mm from it, or a line running on past a leg's free end as deep as the leg. On a2 `judge` takes
+0.1° to 0.5° off square and 0.5 % of stretch, from the 182 logged fits (0.02-0.36°, -0.22 % to +0.29 %);
+of eight edge-on fits it now refuses all, where 0.4° and 1.5 % passed three. An L's other leg is
+looked for 2 mm either side, and a missing L stops in 20-45 readings. The placement, its hunt and the
+portrait check judge the square by `A2_CONTRAST` against paper read beside it, and halve to its edges at
+halfway between its middle and that paper; a reading there that gave no number is unknown, where it had
+counted as paper. A flatness reading that came back as no number says so ("The Cameo's sensor gave no
+reading by the … corner"). On `--register scan` the TB63 check takes ink as proven by the mark's own TB63
+paper points.
+
+In the simulator (`tests/a2_sheet.py`, now with glare, a bump or a step in brightness beside each mark,
+and noise; 24 conditions on the deck box and the 3x3), a right fit lands within 0.1 mm of the marks and
+passes, within 0.15 mm where glare clips the paper on one side of a mark at the ADC's top or rises across
+it within a millimetre; every whole frame shifted 0.75-2 mm and every single mark misfound 0.75-2 mm, on
+either axis, is refused and that mark named; frames on the band, the paper's edge, the sealed border and a
+card's print are refused, the print 1 mm nearer the edge included. Reviewer A's first look, swept over
+13,140 starts from 3.6 mm left to 3.6 mm right of the square under paper x0.4-1.5, slopes, blur and glare,
+puts its middle within 0.13 mm (it was 0.95 mm off). A sheet takes 130-190 readings, 25-35 s, against
+95-105 before.
+
+Replayed on profiles fitted to every logged a2 load (`model_replay`, whose control reproduces the code
+that ran to 0.017 mm), the 134 runs that cut all fit again, their mark corners moving 0.03 mm (median; 90th
+percentile 0.08, the most 0.32). Eight move more than 0.1 mm. Six are the square's, and there the new
+square sits within 0.001 mm of the profile's own middle across (median; 0.004 down) where the logged one
+sat 0.020 off (0.008 down); the largest are the two narrow fits that cut, Thomil 20:10 on 11-24 (202.61 mm
+wide to 202.93) and swamps 10:49 on 11-25 (202.71 to 203.02). The other two are the top-right L's legs on
+the faint laminated 3x3 of 2026-12-13 (21:12 and 21:18), 0.07-0.15 mm, where nothing says which is right.
+Each leg otherwise moves 0.007-0.010 mm (median; 90th percentile under 0.03). The check passes all 134,
+every mark measuring again within 0.035 mm of its fit. Of the 48 loads that didn't cut, 47 now fit and
+pass, the 34 the earlier checks refused among them, and the narrow fits of 2026-11-24 to 12-02 come out as
+wide as their sheets' other tries (bun-ball 13:23 from 202.56 to 203.01, swamps 10:41 from 202.66 to
+202.94); Thomil 19:55 on 11-24 stops in the survey, on readings the logs don't have. bun-ball 14:00 and
+14:01 on 11-29 come out 202.82-202.83, on profiles that miss the logs' readings by 23-34 levels:
+unsettled. The check's reading past each leg's end lies where no log read, so the replay can't test it.
+Of the 232 logged placements, the 60 the new rules read only logged points for come out as logged but
+five, each moved one halving step (0.37-0.75 mm) by halfway now lying between the square's middle and the
+paper beside it; the hunt now reads paper past every reading, which the logs don't hold, so the rest
+can't be replayed. Where the placement puts the survey's first look moves no fit: from every first look
+within 3.6 mm of the square's middle that finds the square, the survey measures it within 0.13 mm.
+
+Limits, pinned in tests: where the ADC clips the paper on one side of a mark, that side's halfway lies too
+near the ink, and the mark measures up to 0.13 mm towards it; a faint leg under glare that rises across it
+within a millimetre or two by up to half its depth moves up to 0.13 mm (more is refused); an L printed within a millimetre of a sealed pouch's edge (the
+3x3's top-right, the print 2.5 mm nearer the edge than the layout) measures as one line with the edge's
+dark line and the fit comes out 0.3-0.4 mm wide, the check agreeing. Not yet run on the Cameo.
+
 ## 2026-12-14: a laminated deck box failed registration eight times, the check refusing right fits
 
 Kelsien's deck box failed registration eight times between 14:10 and 14:46, at a different mark
@@ -155,8 +268,10 @@ at least 0.63 of it. The quiet point, the 550 fallback and the rule that ink cou
 quiet point read as paper are gone from this check: where the paper round a mark reads like its ink,
 no ink reading passes against it, which is what that rule was for. A clipped paper reading only makes
 the contrast look smaller, so a pass computed with it stands. The TB63 check after a scan is
-unchanged: its thresholds are absolute (ink 250-255 against paper up to 245) and it never used the
-a2 quiet point, so there was nothing of this to carry over.
+unchanged: its thresholds are absolute (ink 250-255 against paper up to 245). (Corrected the same day:
+it did use the a2 quiet points, on `--register scan` with the debug sensor open: an ink reading counted
+only where the quiet point beside its mark read as paper, and once those readings stopped judging
+anything on a2, any reply passed that test. See the entry above.)
 
 Replayed through both rules, the 182 logged a2 checks from 2026-11-11 to 12-14 (the old rule's
 replay agrees with the logged verdict on all 168 it can judge): the 134 that cut pass under both,
@@ -175,7 +290,9 @@ other fourteen read the same width as their next try. In the simulator (`tests/t
 a sheet read through a spot fitted to the test sheet's profiles) the new rule refuses every frame a
 millimetre or more off with each corner anywhere from x0.4 to x1.5 as bright (from 0.75 mm on an
 even sheet), and frames on the pouch's band or the paper's edge, as the old rule does; both pass a
-frame half a millimetre off.
+frame half a millimetre off. (Corrected the same day: that held for whole frames shifted, the only kind
+the tests tried. A single mark misfound by a millimetre passed both rules under every condition, and on a
+patch one point 1.42 times brighter than the rest, a frame 1-1.25 mm off passed too. See the entry above.)
 
 The survey had the same flaw. It measured every leg where its readings crossed halfway from A2_INK
 (100) to the quiet point, and took a reading as a line only against that point. Kelsien's faint
@@ -185,7 +302,8 @@ ending in "Couldn't find the top-right mark" (14:29, 14:45) and once with the pa
 4.7 mm off, taken for the level leg (14:42, the fit 0.80° off square). Now, on a2, `survey.own_line`
 reads the paper 1.75 mm either side of a line and puts its edges halfway between the palest of the
 two and the line's own darkest reading, and the search counts a reading as standing out against the
-palest one it has taken. Replayed on those three tries' logged readings (every point the new code
+palest one it has taken. (Overtaken the same day by the paragraph after next, which reads that paper
+1.25 mm out and follows a line between the two sides, and then by the entry above.) Replayed on those three tries' logged readings (every point the new code
 reads lies on a logged reading or between two up to 0.9 mm apart), it finds the top-right upright at
 294.29 mm, 1.15 mm wide, where the old code had a 0.02 mm sliver at 294.22, at 296.81 in the 14:45
 try, and the level leg at 8.21 instead of the paper's edge at 3.52. With those, 14:45 fits 286.85 x
@@ -216,7 +334,8 @@ edge to the size. A leg reads its paper 1.25 mm either side (1.75 before; on the
 1.25 mm from the quiet point inside the L), follows a line between the two the same way, and is read
 again about its middle where the darkest reading lay off it. The search (`own_search`) measures a
 reading once it reads under 0.75 of the palest reading within 1.75 mm and no darker reading lies a step
-either side, and runs its whole reach, at most 29 readings, 6 s. On a2 the flatness readings stop the run
+either side, and runs its whole reach: at most 29 readings, 6 s, before measuring what it finds, each
+line about 10 readings more. On a2 the flatness readings stop the run
 only where the sensor gives no reading: one reading can't tell a lifted corner from a dim patch, and
 the marks are judged against their own paper after it. The placement takes any reading as the paper's
 level; 550 stands in only where none answered. A2_INK stays for one thing, the halfway at which the

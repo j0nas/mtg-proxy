@@ -557,9 +557,9 @@ def test_a_line_stands_out_by_a2_contrast_levels_however_bright_the_paper(depth,
 
 
 def test_a_line_whose_paper_rises_across_it_by_its_depth_is_not_measured():
-    # survey.BALANCE: a faint leg (0.7 of its paper at its darkest) under glare rising 250 levels across
-    # it within two millimetres stands twice as deep on one side as on the other, and isn't measured.
-    # Glare rising a quarter of its depth there still moves it 0.07 mm: a limit, not a misfind.
+    # survey.BALANCE: a faint leg (0.7 of its paper at its darkest, 144 levels deep) under glare rising
+    # 250 levels across it within two millimetres stands twice as deep on one side as on the other, and
+    # isn't measured. Glare rising 30 levels there moves it 0.04 mm, and 75 levels 0.13 mm: a limit.
     def ramp(rise: float):
         return lambda t: rise * 0.5 * (1 + math.erf((t - 0.3) / 0.5))
 
