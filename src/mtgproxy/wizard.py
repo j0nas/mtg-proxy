@@ -16,7 +16,7 @@ import typer
 from pypdf import PdfReader
 from questionary import Choice
 
-from . import build, cli, combine, cutmenu, deckbox, papers, printing, scans
+from . import build, cli, combine, cutmenu, deckbox, ontask, papers, printing, scans
 from .paths import SIDECAR_NAME
 from .sidecar import RunInfo, runs_parent
 
@@ -49,13 +49,28 @@ def run() -> None:
         "duplex": ("Put several runs' double-faced cards on one duplex sheet", duplex_sheet),
         "notes": ("Show cut notes", notes),
     }
+    for task in ontask.pending():
+        actions[f"task:{task.path.name}"] = (task.menu_title, lambda task=task: start_task(task))
     menu = [Choice(title, key) for key, (title, _) in actions.items()] + [Choice("Quit", "quit")]
+    _remind()
     try:
         while (pick := _ask(questionary.select("mtg-proxy:", choices=menu))) != "quit":
             with contextlib.suppress(typer.Exit):  # a step failed and said why; the menu is still useful
                 actions[pick][1]()
     except (Cancelled, KeyboardInterrupt):
         typer.echo()
+
+
+def _remind() -> None:
+    """One plain line per task waiting for a run at the Cameo (docs/on-the-machine/)."""
+    if line := ontask.reminder(ontask.pending()):
+        typer.echo(line)
+
+
+def start_task(task: ontask.Task) -> None:
+    typer.echo(f"This opens Claude Code in the repo to work through '{task.title}' with you at the Cameo.")
+    if _yes("Start it?"):
+        ontask.launch(task, typer.echo)
 
 
 def _pick_run(message: str) -> Path | None:
@@ -187,6 +202,7 @@ def _offer_cut(sidecar: Path) -> None:
 def cut_sheet(run: Path | None = None) -> None:
     """The cut menu (cutmenu.ask), then cli.cut_flow's cut loop. ``run``, the run just made or
     printed, puts its paper first; the cut itself goes by the paper alone."""
+    _remind()
     picked = cutmenu.ask("Bluetooth", cutmenu.sheet_preset(run) if run else None)
     if picked is None:
         return
@@ -216,6 +232,7 @@ def deck_box() -> None:
     bare print first when it has one, then the box once it is laminated. Each asks what to do from
     the cut menu's list (cutmenu.mode_choices), and each cut is cli.cut_flow's loop for that one
     sheet; sheet.json keeps what is cut and how many proof targets are used."""
+    _remind()
     problems: list[str] = []
     found = deckbox.sheets(problems)
     for p in problems:

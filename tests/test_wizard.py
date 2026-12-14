@@ -10,7 +10,7 @@ import typer
 from pypdf import PdfWriter
 from typer.testing import CliRunner
 
-from mtgproxy import build, cli, cutmenu, cutting, deckbox, printing, wizard
+from mtgproxy import build, cli, cutmenu, cutting, deckbox, ontask, printing, wizard
 from mtgproxy.cameo import geometry
 from mtgproxy.sidecar import RunInfo
 
@@ -810,3 +810,86 @@ def test_a_deck_box_runs_through_the_real_cut_loop_with_no_next_sheet(monkeypatc
         (1, False, "anti-venom-box.svg"),
     ]
     assert deckbox.Sheet.read(s.dir).box_cut
+
+
+# --- work that needs the Cameo -------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def no_tasks(monkeypatch, tmp_path):
+    """docs/on-the-machine/ points at an empty folder unless a test puts a task there."""
+    monkeypatch.setattr(ontask, "DIR", tmp_path / "on-the-machine")
+
+
+@pytest.fixture
+def task(no_tasks):
+    ontask.DIR.mkdir()
+    path = ontask.DIR / "faster-sensor-readings.md"
+    path.write_text("# Faster sensor readings\n\nWhat it is.\n")
+    return path
+
+
+REMINDER = (
+    "Waiting for a run at the Cameo: Faster sensor readings. "
+    "Pick 'Start: Faster sensor readings' in the main menu to begin it."
+)
+
+
+def test_no_task_no_reminder_and_no_entry(monkeypatch, capsys):
+    asked = script(monkeypatch, "quit")
+    start()
+    assert "Waiting for a run" not in capsys.readouterr().out
+    assert not any(t.startswith("Start:") for t in asked[0][2])
+
+
+def test_a_pending_task_is_reminded_at_start_and_before_a_cut(monkeypatch, capsys, task, proxies_root, cuts):
+    make_run(proxies_root, "mydeck")
+    asked = script(monkeypatch, "cut", "quit", "quit")
+    start()
+    out = capsys.readouterr().out
+    assert out.count(REMINDER) == 2  # above the menu, then before the cut's own prompts
+    assert "Start: Faster sensor readings" in asked[0][2]
+
+
+def test_the_entry_goes_when_the_file_does(monkeypatch, task):
+    assert [t.title for t in ontask.pending()] == ["Faster sensor readings"]
+    task.unlink()
+    asked = script(monkeypatch, "quit")
+    start()
+    assert ontask.pending() == []
+    assert not any(t.startswith("Start:") for t in asked[0][2])
+
+
+def test_the_launcher_runs_claude_in_the_repo_with_the_prompt(monkeypatch, capsys, task):
+    calls = []
+    monkeypatch.setattr(ontask.shutil, "which", lambda name: "/bin/claude")
+    monkeypatch.setattr(ontask.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw)))
+    asked = script(monkeypatch, f"task:{task.name}", True, "quit")
+    start()
+    assert calls == [
+        (
+            [
+                "/bin/claude",
+                "Read docs/on-the-machine/faster-sensor-readings.md and work through it with me. "
+                "I'm at the Cameo.",
+            ],
+            {"cwd": ontask.ROOT, "check": False},
+        )
+    ]
+    assert "Start it?" in asked.messages()
+
+
+def test_declining_the_launcher_starts_nothing(monkeypatch, task):
+    calls = []
+    monkeypatch.setattr(ontask.subprocess, "run", lambda *a, **kw: calls.append(a))
+    script(monkeypatch, f"task:{task.name}", False, "quit")
+    start()
+    assert calls == []
+
+
+def test_without_claude_the_launcher_prints_the_command(monkeypatch, capsys, task):
+    monkeypatch.setattr(ontask.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ontask.subprocess, "run", lambda *a, **kw: pytest.fail("ran"))
+    script(monkeypatch, f"task:{task.name}", True, "quit")
+    start()
+    assert "claude 'Read docs/on-the-machine/faster-sensor-readings.md and work through it" in (
+        capsys.readouterr().out
+    )

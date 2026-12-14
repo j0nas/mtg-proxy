@@ -895,6 +895,15 @@ docs/deck-box.md).
 Finish: cut cards can delaminate at the edges. Run them through the laminator again. Cloudy
 lamination is too cold (run 80 µm pouches on the 5 mil setting); wavy cards are too hot.
 
+## Work that needs the Cameo
+
+`docs/on-the-machine/` holds one Markdown file per task that can only be finished at the Cameo with
+you there. The file's `# ` title is the task's name and its first paragraph says what it is. While a
+file is there, the wizard shows a reminder above the main menu and before "Cut a sheet" and "Cut a deck
+box", and the main menu has a `Start: <title>` entry. It opens Claude Code in the repo with a prompt to
+work through the file with you (or prints the `claude` command if it isn't on PATH). Deleting the file
+closes the task and removes both.
+
 ## Development
 
 ```sh
